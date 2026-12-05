@@ -373,6 +373,39 @@ class read_buffer:
           return out_cycles_arr_np
 
     #
+    def _take_prefetch_requests(self, requested_words):
+        """Return the next request window and advance its cursor."""
+        bw = self.req_gen_bandwidth
+        matrix_size = self.fetch_matrix.size
+
+        count = min(requested_words, matrix_size)
+        if count <= 0:
+            raise ValueError("Prefetch size must be positive")
+
+        row = self.next_line_prefetch_idx
+        col = self.next_col_prefetch_idx
+
+        start = row * bw + col
+
+        # Preserve the original column alignment of requests.
+        num_rows = math.ceil((col + count) / bw)
+        row_indices = (
+            row + np.arange(num_rows)
+        ) % self.fetch_matrix.shape[0]
+
+        # Copy before masking to avoid corrupting fetch_matrix.
+        requests = self.fetch_matrix[row_indices].copy()
+        requests.flat[:col] = -1
+        requests.flat[col + count:] = -1
+
+        next_position = (start + count) % matrix_size
+
+        self.next_line_prefetch_idx, self.next_col_prefetch_idx = (
+            divmod(next_position, bw)
+        )
+
+        return requests
+
     def prefetch_active_buffer(self, start_cycle):
         """
         Method to prefetch the active read buffer before servicing individual memory requests.
@@ -380,27 +413,15 @@ class read_buffer:
         # Depending on size of the active buffer, calculate the number of lines from op mat to fetch
         # Also, calculate the cycles arr for requests
 
-        # 1. Preparing the requests:
-        num_lines = math.ceil(self.active_buf_size / self.req_gen_bandwidth)
-        if not num_lines < self.fetch_matrix.shape[0]:
-            num_lines = self.fetch_matrix.shape[0]
-
-        requested_data_size = num_lines * self.req_gen_bandwidth
-        self.num_access += requested_data_size
-
-        start_idx = 0
-        end_idx = num_lines
-
-        prefetch_requests = self.fetch_matrix[start_idx:end_idx, :]
-
-        # 1.1 See if extra requests are made, if so nullify them
+        # Prepare the initial active-buffer requests.
+        self.next_line_prefetch_idx = 0
         self.next_col_prefetch_idx = 0
-        if requested_data_size > self.active_buf_size:
-            valid_cols = int(self.active_buf_size % self.req_gen_bandwidth)
-            row = end_idx - 1
-            self.next_col_prefetch_idx = valid_cols
-            for col in range(valid_cols, self.req_gen_bandwidth):
-                prefetch_requests[row][col] = -1
+
+        prefetch_requests = self._take_prefetch_requests(
+            self.active_buf_size
+        )
+        num_lines = prefetch_requests.shape[0]
+        self.num_access += prefetch_requests.size
 
         # TODO: Tally and check if this agrees with the contents of the hashed buffer
 
@@ -436,14 +457,6 @@ class read_buffer:
 
         self.active_buf_full_flag = True
 
-        # Set the line to be prefetched next
-        # The module operator is to ensure that the indices wrap around
-        if requested_data_size > self.active_buf_size:
-            # Some elements in the current idx is left out in this case
-            self.next_line_prefetch_idx = num_lines % self.fetch_matrix.shape[0]
-        else:
-            self.next_line_prefetch_idx = (num_lines + 1) % self.fetch_matrix.shape[0]
-
         return (self.last_prefetch_cycle - cycles_arr[-1][0] - 1)   
     #
     def new_prefetch(self):
@@ -470,35 +483,12 @@ class read_buffer:
         self.active_buffer_set_limits = [active_start, active_end]
         self.prefetch_buffer_set_limits = [prefetch_start, prefetch_end]
 
-        # 2. Create the request
-        start_idx = self.next_line_prefetch_idx
-        num_lines = math.ceil(self.prefetch_buf_size / self.req_gen_bandwidth)
-        end_idx = start_idx + num_lines
-        requested_data_size = num_lines * self.req_gen_bandwidth
-        self.num_access += requested_data_size
-
-        # In case we need to circle back
-        if end_idx > self.fetch_matrix.shape[0]:
-            last_idx = self.fetch_matrix.shape[0]
-            prefetch_requests = self.fetch_matrix[start_idx:,:]
-
-            new_end_idx = min(end_idx - last_idx, start_idx) # In case the entire array is engulfed
-            prefetch_requests = \
-                np.concatenate((prefetch_requests, self.fetch_matrix[:new_end_idx,:]))
-        else:
-            prefetch_requests = self.fetch_matrix[start_idx:end_idx, :]
-
-        # Modify the prefetch request to drop unwanted addresses
-        # a. Chomp the elements in the first line included in previous fetches
-        for i in range(0, self.next_col_prefetch_idx):
-            prefetch_requests[0][i] = -1
-
-        # b. Chomp the excess elements in the last line
-        if requested_data_size > self.active_buf_size:
-            valid_cols = int(self.active_buf_size % self.req_gen_bandwidth)
-            row = prefetch_requests.shape[0] - 1
-            for col in range(valid_cols, self.req_gen_bandwidth):
-                prefetch_requests[row][col] = -1
+        # Fetch the next window from the current cursor.
+        prefetch_requests = self._take_prefetch_requests(
+            self.prefetch_buf_size
+        )
+        num_lines = prefetch_requests.shape[0]
+        self.num_access += prefetch_requests.size
 
         # 3. Create the request cycles
         cycles_arr = np.zeros((num_lines, 1))
@@ -519,12 +509,6 @@ class read_buffer:
 
         this_prefetch_trace = np.column_stack((response_cycles_arr, prefetch_requests))
         self.trace_matrix = np.concatenate((self.trace_matrix, this_prefetch_trace), axis=0)
-
-        # Set the line to be prefetched next
-        if requested_data_size > self.active_buf_size:
-            self.next_line_prefetch_idx = num_lines % self.fetch_matrix.shape[0]
-        else:
-            self.next_line_prefetch_idx = (num_lines + 1) % self.fetch_matrix.shape[0]
 
         # This does not need to return anything
 
