@@ -154,6 +154,12 @@ class simulator:
                       ' words/cycle')
                 print('Average OFMAP DRAM BW: ' + "{:.3f}".format(avg_ofmap_dram_bw) + \
                       ' words/cycle')
+                if not self.conf.use_user_dram_bandwidth():
+                    # Estimate bandwidth (CALC) mode: the smallest bandwidth at which the
+                    # OFMAP writes of the layer do not stall the array (issue #107)
+                    print('Estimated OFMAP DRAM BW for stall free execution: ' + \
+                          str(single_layer_obj.memory_system.get_ofmap_dram_bandwidth()) + \
+                          ' words/cycle')
 
             if self.save_trace:
                 if self.verbose:

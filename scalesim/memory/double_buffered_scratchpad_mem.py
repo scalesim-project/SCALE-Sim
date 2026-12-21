@@ -14,6 +14,7 @@ from scalesim.memory.read_buffer import read_buffer as rdbuf
 from scalesim.memory.read_buffer_estimate_bw import ReadBufferEstimateBw as rdbuf_est
 from scalesim.memory.read_port import read_port as rdport
 from scalesim.memory.write_buffer import write_buffer as wrbuf
+from scalesim.memory.write_buffer_estimate_bw import estimate_bandwidth, writes_per_cycle
 from scalesim.memory.write_port import write_port as wrport
 
 class double_buffered_scratchpad:
@@ -71,6 +72,10 @@ class double_buffered_scratchpad:
         self.ofmap_dram_writes = 0
 
         self.estimate_bandwidth_mode = False
+        # OFMAP DRAM bandwidth in words per cycle: the user's in USER mode, the estimate
+        # (the smallest stall free bandwidth) in estimate bandwidth mode
+        self.ofmap_dram_bandwidth = 1
+        self.ofmap_buf_params = {}
         self.traces_valid = False
         self.params_valid_flag = True
         self.use_ramulator_trace = self.config.get_ramulator_trace()
@@ -161,11 +166,13 @@ class double_buffered_scratchpad:
                                        use_ramulator_trace=self.use_ramulator_trace
                                        )
 
+        self.ofmap_buf_params = {'total_size_bytes': ofmap_buf_size_bytes,
+                                 'word_size': word_size,
+                                 'active_buf_frac': wr_buf_active_frac}
+        self.ofmap_dram_bandwidth = ofmap_backing_buf_bw
         self.ofmap_buf.set_params(backing_buf_obj=self.ofmap_port,
-                                  total_size_bytes=ofmap_buf_size_bytes,
-                                  word_size=word_size,
-                                  active_buf_frac=wr_buf_active_frac,
-                                  backing_buf_bw=ofmap_backing_buf_bw)
+                                  backing_buf_bw=ofmap_backing_buf_bw,
+                                  **self.ofmap_buf_params)
 
         self.verbose = verbose
 
@@ -234,6 +241,36 @@ class double_buffered_scratchpad:
         return out_cycles_arr_np
 
     #
+    def estimate_ofmap_dram_bandwidth(self, ofmap_demand_mat):
+        """
+        Method to set the OFMAP DRAM bandwidth in estimate bandwidth mode to the smallest
+        bandwidth at which the OFMAP write buffer does not stall the array (issue #107).
+
+        In this mode the reads never stall, so the array writes row i of the demand matrix
+        in cycle i. The bandwidth given to set_params (ofmap_backing_buf_bw) is the upper
+        limit of the search.
+        """
+        upper_limit = self.ofmap_dram_bandwidth
+        self.ofmap_dram_bandwidth = estimate_bandwidth(
+            writes=writes_per_cycle(ofmap_demand_mat),
+            total_size_elems=self.ofmap_buf.total_size_elems,
+            drain_buf_size=self.ofmap_buf.drain_buf_size,
+            max_bandwidth=upper_limit,
+            latency=self.ofmap_port.latency)
+        self.ofmap_buf.set_params(backing_buf_obj=self.ofmap_port,
+                                  backing_buf_bw=self.ofmap_dram_bandwidth,
+                                  **self.ofmap_buf_params)
+
+    #
+    def get_ofmap_dram_bandwidth(self):
+        """
+        Method to get the bandwidth of the OFMAP DRAM interface in words per cycle. In
+        estimate bandwidth mode, after the run, it is the smallest bandwidth at which the
+        writes of the layer do not stall the array.
+        """
+        return self.ofmap_dram_bandwidth
+
+    #
     def service_memory_requests(self, ifmap_demand_mat, filter_demand_mat, ofmap_demand_mat):
         """
         Method to run the memory simulation of ifmap, filter and ofmap SRAMs together and generate
@@ -252,6 +289,9 @@ class double_buffered_scratchpad:
         ifmap_serviced_cycles = []
         filter_serviced_cycles = []
         ofmap_serviced_cycles = []
+
+        if self.estimate_bandwidth_mode:
+            self.estimate_ofmap_dram_bandwidth(ofmap_demand_mat)
 
         pbar_disable = not self.verbose
         for i in tqdm(range(ofmap_lines), disable=pbar_disable):
