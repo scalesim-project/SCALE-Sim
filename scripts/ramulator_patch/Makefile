@@ -9,7 +9,9 @@ OBJS := $(patsubst $(SRCDIR)/%.cpp, $(OBJDIR)/%.o, $(SRCS))
 #   g++ 4.x due to an internal compiler error when processing lambda functions.
 CXX := g++
 # CXX := g++-5
-CXXFLAGS := -O3 -std=c++11 -g -Wall
+# -include cstdint: GCC 13 and later no longer include it implicitly, and Ramulator's
+#   sources use uint64_t without including it.
+CXXFLAGS := -O3 -std=c++11 -g -Wall -include cstdint
 
 .PHONY: all clean depend
 

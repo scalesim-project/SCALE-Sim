@@ -187,3 +187,18 @@ def test_every_golden_folder_is_protected_by_ci():
     unprotected = [case.golden_dir for case in GOLDEN_CASES
                    if not re.fullmatch(r"test/(?:[^/]+/)*golden_trace[^/]*", case.golden_dir)]
     assert not unprotected, f"golden folders the CI guard does not cover: {unprotected}"
+
+
+# ---- Optional features -------------------------------------------------------------------
+
+def test_missing_feature_skips_locally_but_fails_where_required(monkeypatch):
+    """A CI job that is meant to test a feature must not pass by skipping its tests."""
+    monkeypatch.delenv("SCALESIM_REQUIRED_FEATURES", raising=False)
+    harness.require_feature("ramulator", True, "nothing")  # available: no skip, no failure
+    with pytest.raises(pytest.skip.Exception):
+        harness.require_feature("ramulator", False, "the built submodule")
+    monkeypatch.setenv("SCALESIM_REQUIRED_FEATURES", "tpu, ramulator")
+    with pytest.raises(pytest.fail.Exception, match="lists 'ramulator'"):
+        harness.require_feature("ramulator", False, "the built submodule")
+    with pytest.raises(pytest.skip.Exception):
+        harness.require_feature("accelergy", False, "accelergy on PATH")

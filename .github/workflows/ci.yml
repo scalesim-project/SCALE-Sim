@@ -1,5 +1,10 @@
 # Lint and test every pull request and every push to main/dev.
 # What the tests check and how to read a failure: test/README.md.
+#
+# Jobs: Lint, Tests (the core suite, which includes the multi-core simulator), and one job
+# for each feature that needs extra software: TPU latency (StableHLO input and operator
+# models), Ramulator and Accelergy. In a feature job a missing tool fails the tests instead
+# of skipping them (SCALESIM_REQUIRED_FEATURES).
 name: CI
 
 on:
@@ -84,6 +89,78 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  tpu:
+    name: TPU latency (StableHLO)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SCALESIM_REQUIRED_FEATURES: tpu
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+            requirements-tpu.txt
+      - name: Install SCALE-Sim, test tools and the TPU packages
+        run: python -m pip install -e . -r requirements-dev.txt -r requirements-tpu.txt
+      - name: Run the TPU latency tests
+        run: python -m pytest test/test_tpu_latency.py -n auto --dist loadgroup
+
+  ramulator:
+    name: Ramulator flow
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SCALESIM_REQUIRED_FEATURES: ramulator
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+      - name: Install SCALE-Sim and test tools
+        run: python -m pip install -e . -r requirements-dev.txt
+      - name: Build Ramulator with SCALE-Sim's patch (README_ramulator.md, step 1c)
+        run: |
+          cp -r scripts/ramulator_patch/* submodules/ramulator/
+          make -C submodules/ramulator -j "$(nproc)"
+      - name: Run the Ramulator tests
+        run: python -m pytest test/test_feature_flows.py test/test_ramulator_trace.py -k ramulator
+
+  accelergy:
+    name: Accelergy flow
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SCALESIM_REQUIRED_FEATURES: accelergy
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+      - name: Install SCALE-Sim and test tools
+        run: python -m pip install -e . -r requirements-dev.txt
+      - name: Install Accelergy and the Aladdin plug-in (README_accelergy.md)
+        run: >-
+          python -m pip install
+          git+https://github.com/Accelergy-Project/accelergy.git
+          git+https://github.com/Accelergy-Project/accelergy-aladdin-plug-in.git
+      - name: Run the Accelergy tests
+        run: python -m pytest test/test_feature_flows.py -k "accelergy or repeat"
+
   # The golden outputs are the maintainers' reference (see test/README.md). A pull request
   # from a fork must not change them. A branch inside this repository, which only
   # maintainers can push to, may; reviewers get a notice listing the changed files.
@@ -121,23 +198,31 @@ jobs:
   ci-result:
     name: CI result
     if: always()
-    needs: [lint, test, golden-files]
+    needs: [lint, test, tpu, ramulator, accelergy, golden-files]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Check that lint, tests and the golden-file check passed
+      - name: Check that every job passed
         env:
           LINT_RESULT: ${{ needs.lint.result }}
           TEST_RESULT: ${{ needs.test.result }}
+          TPU_RESULT: ${{ needs.tpu.result }}
+          RAMULATOR_RESULT: ${{ needs.ramulator.result }}
+          ACCELERGY_RESULT: ${{ needs.accelergy.result }}
           GOLDEN_RESULT: ${{ needs.golden-files.result }}
         run: |
           echo "Lint: $LINT_RESULT"
           echo "Tests: $TEST_RESULT"
+          echo "TPU latency: $TPU_RESULT"
+          echo "Ramulator flow: $RAMULATOR_RESULT"
+          echo "Accelergy flow: $ACCELERGY_RESULT"
           echo "Golden files: $GOLDEN_RESULT (skipped outside pull requests)"
-          if [ "$LINT_RESULT" != "success" ] || [ "$TEST_RESULT" != "success" ]; then
-            echo "::error::CI failed. Open the failed job above to see which check failed and why."
-            exit 1
-          fi
+          for result in "$LINT_RESULT" "$TEST_RESULT" "$TPU_RESULT" "$RAMULATOR_RESULT" "$ACCELERGY_RESULT"; do
+            if [ "$result" != "success" ]; then
+              echo "::error::CI failed. Open the failed job above to see which check failed and why."
+              exit 1
+            fi
+          done
           if [ "$GOLDEN_RESULT" != "success" ] && [ "$GOLDEN_RESULT" != "skipped" ]; then
             echo "::error::CI failed: this pull request changes golden files. See the Golden files job."
             exit 1
