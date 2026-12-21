@@ -49,6 +49,9 @@ class topologies(object):
     def load_layer_params_from_list(self, layer_name, elems_list=[]):
         """
         Method to load layer parameters from the given layer name and element list.
+
+        `elems_list` holds the values of the layer, starting with the IFMAP height (see
+        append_topo_arrays).
         """
         self.topo_file_name = ''
         self.current_toponame = ''
@@ -115,12 +118,9 @@ class topologies(object):
                 if len(elems) >= 6 and elems[5].strip() != '':
                     batch = int(elems[5].strip())
 
-                # Entries: layer name, Ifmap h, ifmap w, filter h, filter w, num_ch, num_filt,
+                # Entries: Ifmap h, ifmap w, filter h, filter w, num_ch, num_filt,
                 #          stride h, stride w, N in N:M, M in N:M, batch
-                entries = [layer_name, m, k, 1, k, 1, n, 1, 1, sparsity_ratio[0], sparsity_ratio[1], batch]
-                # entries are later iterated from index 1. Index 0 is used to store layer name in
-                # convolution mode. So, to rectify assignment of M, N and K in GEMM mode, layer name
-                # has been added at index 0 of entries.
+                entries = [m, k, 1, k, 1, n, 1, 1, sparsity_ratio[0], sparsity_ratio[1], batch]
                 self.append_topo_arrays(layer_name=layer_name, elems=entries)
 
         self.num_layers = len(self.topo_arrays)
@@ -159,15 +159,16 @@ class topologies(object):
                 elems.append(sparsity_ratio[0])
                 elems.append(sparsity_ratio[1])
 
+                # elems[0] is the layer name; the values of the layer follow it
                 # depth-wise convolution
                 if 'DP' in elems[0].strip():
                     for dp_layer in range(int(elems[5].strip())):
                         layer_name = elems[0].strip() + "Channel_" + str(dp_layer)
                         elems[5] = str(1)
-                        self.append_topo_arrays(layer_name, elems)
+                        self.append_topo_arrays(layer_name, elems[1:])
                 else:
                     layer_name = elems[0].strip()
-                    self.append_topo_arrays(layer_name, elems)
+                    self.append_topo_arrays(layer_name, elems[1:])
 
         self.num_layers = len(self.topo_arrays)
         self.topo_load_flag = True
@@ -224,10 +225,27 @@ class topologies(object):
         Method to append the layer dimensions in int data type and layer name to the topo_arrays
         variable. This method also checks that the filter dimensions do not exceed the ifmap
         dimensions.
+
+        `elems` holds the values of the layer in the order of the topology file, starting
+        with the IFMAP height: IFMAP height, IFMAP width, filter height, filter width,
+        channels, number of filters, stride height, stride width, and optionally the two
+        numbers of the sparsity ratio and the batch count.
+
+        Issue #40 (reported by AnandS09): the first element of `elems` used to be skipped,
+        because callers were expected to put the layer name there as well. A list of values
+        alone lost its IFMAP height. For callers written for that convention, a first
+        element that is not a whole number is still taken as the layer name and left out.
         """
+        elems = list(elems)
+        if elems:
+            try:
+                float(str(elems[0]).strip())
+            except ValueError:
+                elems = elems[1:]       # not a number: a layer name
+
         entry = [layer_name]
 
-        for i in range(1, len(elems)):
+        for i in range(0, len(elems)):
             val = int(str(elems[i]).strip())
             entry.append(val)
             # These 3 lines are taken care in the parent function call
