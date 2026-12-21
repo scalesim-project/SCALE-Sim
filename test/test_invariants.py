@@ -452,6 +452,37 @@ def test_custom_layout_needs_a_row_for_every_layer(tmp_path):
     assert f"has 1 row(s) but the topology has {num_layers} layers" in message, message
 
 
+def test_layout_rows_may_end_without_a_comma(simulate, tmp_path):
+    """A layout row gives the same result with or without a comma at its end.
+
+    The last value of a row without one (the filter's last interline order) used to be
+    dropped; the shipped AlexNet layout files are written that way.
+    """
+    case = next(c for c in INVARIANT_CASES if c.custom_layout)
+    rows = (harness.REPO_ROOT / case.layout).read_text(encoding="utf-8").splitlines()
+    assert all(row.rstrip().endswith(",") for row in rows[1:])
+    bare = tmp_path / "layout_without_trailing_commas.csv"
+    bare.write_text("\n".join([rows[0]] + [row.rstrip().rstrip(",") for row in rows[1:]]) + "\n",
+                    encoding="utf-8")
+    again = harness.run_case(dataclasses.replace(case, layout=str(bare)), tmp_path / "out")
+    check(output_differences(simulate(case).out_dir, again.out_dir),
+          "Removing the comma at the end of the layout rows changed the output")
+
+
+def test_layout_row_with_missing_values_is_rejected(tmp_path):
+    """A layout row that does not have all 20 values is rejected up front, by name."""
+    case = next(c for c in INVARIANT_CASES if c.custom_layout)
+    rows = (harness.REPO_ROOT / case.layout).read_text(encoding="utf-8").splitlines()
+    name = rows[2].split(",")[0].strip()
+    rows[2] = ",".join(rows[2].rstrip().rstrip(",").split(",")[:-1]) + ","   # drop one value
+    broken = tmp_path / "layout_missing_value.csv"
+    broken.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    with pytest.raises(harness.SimulationError) as failure:
+        harness.run_case(dataclasses.replace(case, layout=str(broken)), tmp_path / "out")
+    message = str(failure.value)
+    assert f"row '{name}' has 19 values after the layer name; a layout row has 20" in message, message
+
+
 # ---- 11. Cycle count of a layer that exactly fills the array ----------------------------
 
 def test_output_stationary_4x4_takes_10_cycles(simulate):

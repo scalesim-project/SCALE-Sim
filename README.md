@@ -160,13 +160,10 @@ SCALE-Sim v3 supports advanced memory layout configurations for on-chip buffers.
   - `intraline_order`: Controls dimension ordering within a line
   - `interline_order`: Controls dimension ordering across lines
 
-Layout configurations are specified in the `[layout]` section of the configuration file:
-- `IfmapCustomLayout`/`FilterCustomLayout`: Enable custom layouts for tensors (used in `USER` bandwidth mode)
-- `IfmapSRAMBankNum`/`FilterSRAMBankNum`: Total number of on-chip memory banks
-- `IfmapSRAMBankPort`/`FilterSRAMBankPort`: Number of ports per bank
-- `IfmapSRAMBankBandwidth`/`FilterSRAMBankBandwidth`: Number of words in one SRAM line across all banks (a multiple of the number of banks). These describe the on-chip SRAM only; the DRAM bandwidth of every operand is `Bandwidth` in `[architecture_presets]`
-
-The layouts themselves are given in a layout CSV file passed with `-l`, with one row per layer in the same order as the topology file.
+Layout configurations can be specified in the architecture configuration file using parameters like:
+- `OnChipMemoryBanks`: Total number of on-chip memory banks
+- `OnChipMemoryBankPorts`: Number of ports per bank
+- `IfmapCustomLayout`/`FilterCustomLayout`: Enable custom layouts for tensors
 
 For detailed information about layout features and usage, refer to the documentation in the ```README_layout.md``` file.
 
@@ -230,7 +227,7 @@ email, or any other method with the owners of this repository before making a ch
 2. Update the documentation in the documentation/-folder with details of changes to the interface, this includes new environment
    variables, exposed ports, useful file locations and container parameters.
 3. Add a tutorial how to use your new feature in form of a jupyter notebook to the documentation, as well. This makes sure that others can use your code!
-4. Add test cases for your contribution (see [test/README.md](test/README.md)).
+4. Add test cases to our unit test system for your contribution.
 5. Increase the version numbers in any example's files and the README.md to the new version that this
    Pull Request would represent. The versioning scheme we use is [SemVer](http://semver.org/). Add your changes to the CHANGELOG.md. Address the issue numbers that you are solving.
 6. You may merge the Pull Request in once you have the sign-off of two other developers, or if you

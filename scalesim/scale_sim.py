@@ -129,6 +129,13 @@ class scalesim:
                     f"topology has {num_layers} layers. With IfmapCustomLayout or "
                     "FilterCustomLayout enabled, every layer needs its own row in the layout "
                     "file, in the same order as the topology.")
+            for row in self.layout.layout_arrays[:num_layers]:
+                if len(row) - 1 != 20:
+                    raise ValueError(
+                        f"Layout file '{self.layout_file}': row '{row[0]}' has {len(row) - 1} "
+                        "values after the layer name; a layout row has 20 (6 intraline "
+                        "factors, then 3 + 3 order values for the IFMAP and 4 + 4 for the "
+                        "filter). See README_layout.md.")
 
         #num_layers = self.topo.get_num_layers()
         #self.config.scale_memory_maps(num_layers=num_layers)

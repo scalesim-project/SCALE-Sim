@@ -138,15 +138,27 @@ class scale_config:
                 setattr(self, attribute, int(config.get(section, key)))
                 self.accelergy_params_set = True
 
+        # The [layout] section and each of its keys are optional (see README_layout.md).
+        # Without them there is no custom layout, and the SRAM bank settings, which only a
+        # custom layout uses, keep their defaults. Config files written before the layout
+        # feature have no such section.
         layout_section = 'layout'
-        self.using_ifmap_custom_layout = config.getboolean(layout_section, 'IfmapCustomLayout')
-        self.using_filter_custom_layout = config.getboolean(layout_section, 'FilterCustomLayout')
-        self.ifmap_sram_bank_bandwidth = int(config.get(layout_section, 'IfmapSRAMBankBandwidth'))
-        self.ifmap_sram_bank_num = int(config.get(layout_section, 'IfmapSRAMBankNum'))
-        self.ifmap_sram_bank_port = int(config.get(layout_section, 'IfmapSRAMBankPort'))
-        self.filter_sram_bank_bandwidth = int(config.get(layout_section, 'FilterSRAMBankBandwidth'))
-        self.filter_sram_bank_num = int(config.get(layout_section, 'FilterSRAMBankNum'))
-        self.filter_sram_bank_port = int(config.get(layout_section, 'FilterSRAMBankPort'))
+        self.using_ifmap_custom_layout = config.getboolean(
+            layout_section, 'IfmapCustomLayout', fallback=self.using_ifmap_custom_layout)
+        self.using_filter_custom_layout = config.getboolean(
+            layout_section, 'FilterCustomLayout', fallback=self.using_filter_custom_layout)
+        self.ifmap_sram_bank_bandwidth = config.getint(
+            layout_section, 'IfmapSRAMBankBandwidth', fallback=self.ifmap_sram_bank_bandwidth)
+        self.ifmap_sram_bank_num = config.getint(
+            layout_section, 'IfmapSRAMBankNum', fallback=self.ifmap_sram_bank_num)
+        self.ifmap_sram_bank_port = config.getint(
+            layout_section, 'IfmapSRAMBankPort', fallback=self.ifmap_sram_bank_port)
+        self.filter_sram_bank_bandwidth = config.getint(
+            layout_section, 'FilterSRAMBankBandwidth', fallback=self.filter_sram_bank_bandwidth)
+        self.filter_sram_bank_num = config.getint(
+            layout_section, 'FilterSRAMBankNum', fallback=self.filter_sram_bank_num)
+        self.filter_sram_bank_port = config.getint(
+            layout_section, 'FilterSRAMBankPort', fallback=self.filter_sram_bank_port)
         
         # Anand: ISSUE #2. Patch
         if self.use_user_bandwidth:

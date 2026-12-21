@@ -9,7 +9,7 @@ README = (HERE / "README.md").read_text()
 
 setup(
     name='scalesim',
-    version='3.0.0',
+    version='3.1.0',
     description='Systolic CNN AcceLerator Simulator',
     long_description=README,
     long_description_content_type="text/markdown",
