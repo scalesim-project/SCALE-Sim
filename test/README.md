@@ -13,7 +13,7 @@ pip install -e . -r requirements-dev.txt
 pytest -n auto --dist loadgroup
 ```
 
-With PyTorch installed, the 366 tests take about 40 seconds on 4 cores with
+With PyTorch installed, the 400 tests take about 45 seconds on 4 cores with
 `pytest -n auto --dist loadgroup`.
 Plain `pytest` also works (one process). To run part of the suite, use
 `pytest test/test_invariants.py`, or select by name with `-k`, e.g. `pytest -k user_ws_gemm`.
