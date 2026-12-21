@@ -257,8 +257,10 @@ class double_buffered_scratchpad:
             drain_buf_size=self.ofmap_buf.drain_buf_size,
             max_bandwidth=upper_limit,
             latency=self.ofmap_port.latency)
+        # count_words_only: DRAM OFMAP Writes is the number of OFMAP words in this mode
         self.ofmap_buf.set_params(backing_buf_obj=self.ofmap_port,
                                   backing_buf_bw=self.ofmap_dram_bandwidth,
+                                  count_words_only=True,
                                   **self.ofmap_buf_params)
 
     #
