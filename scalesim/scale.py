@@ -75,7 +75,7 @@ Examples:
   python3 -m scalesim.scale -t model.mlir -c config.cfg
 
   # Simulate a PyTorch model: a torchvision model by name, or your own as package.module:name
-  python3 -m scalesim.scale -m resnet18 -c config.cfg
+  python3 -m scalesim.scale --pytorch resnet18 -c config.cfg
 """
     )
     parser.add_argument('-t', metavar='Topology file', type=str,
@@ -83,7 +83,7 @@ Examples:
                         help="Path to the topology file (.csv or .mlir) "
                              f"(default: {DEFAULT_TOPOLOGY})"
                         )
-    parser.add_argument('-m', '--model', metavar='PyTorch model', type=str,
+    parser.add_argument('--pytorch', metavar='model', type=str,
                         default='',
                         help="Simulate a PyTorch model in place of a topology file: a "
                              "torchvision model name (for example resnet18), or "
@@ -93,7 +93,7 @@ Examples:
                         )
     parser.add_argument('--input-size', metavar='C,H,W', type=str,
                         default='3,224,224',
-                        help="With -m: shape of one input of the model, without the batch "
+                        help="With --pytorch: shape of one input of the model, without the batch "
                              "dimension (default: 3,224,224)"
                         )
     parser.add_argument('-l', metavar='Layout file', type=str,
@@ -123,8 +123,8 @@ Examples:
                         )
 
     args = parser.parse_args(argv)
-    if args.model and args.t is not None:
-        parser.error("give a topology file (-t) or a PyTorch model (-m), not both")
+    if args.pytorch and args.t is not None:
+        parser.error("give a topology file (-t) or a PyTorch model (--pytorch), not both")
     topology = args.t if args.t is not None else DEFAULT_TOPOLOGY
     layout = args.l
     config = args.c
@@ -133,9 +133,9 @@ Examples:
     save_trace = args.s
     bypass_compute = args.bypass
 
-    if args.model:
+    if args.pytorch:
         # One step: write the model's topology file, then simulate it
-        topology = topology_from_pytorch_model(args.model, args.input_size, logpath)
+        topology = topology_from_pytorch_model(args.pytorch, args.input_size, logpath)
         inp_type = 'conv'
 
     # Convert MLIR file if needed (automatically handles non-compute operations)

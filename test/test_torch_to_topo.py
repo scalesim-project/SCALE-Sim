@@ -313,7 +313,7 @@ def test_vision_transformer_by_name(tmp_path):
     197 tokens of 768 features, 12 heads of 64. The MAC count is worked out by hand here.
     """
     need("torch", "torchvision")
-    completed = run_cli(["-m", "vit_b_16", "-p", str(tmp_path)], tmp_path)
+    completed = run_cli(["vit_b_16", "-p", str(tmp_path)], tmp_path)
     assert completed.returncode == 0, completed.stderr
     rows_per_block = 1 + 2 * 12 + 1 + 2             # projection, attention, projection, MLP
     assert f"Wrote {1 + 12 * rows_per_block + 1} layers to" in completed.stdout
@@ -394,7 +394,7 @@ def run_cli(arguments, cwd):
 
 
 def test_command_line_with_your_own_model(tmp_path):
-    """-m package.module:name converts a model defined in your own file."""
+    """package.module:name converts a model defined in your own file."""
     need("torch")
     (tmp_path / "my_models.py").write_text(
         "from torch import nn\n\n\n"
@@ -405,14 +405,14 @@ def test_command_line_with_your_own_model(tmp_path):
         "        self.fc = nn.Linear(4 * 8 * 8, 5)\n\n"
         "    def forward(self, x):\n"
         "        return self.fc(self.conv(x).flatten(1))\n")
-    completed = run_cli(["-m", "my_models:Tiny", "-p", "out", "-f", "tiny.csv", "-s", "3,8,8"],
+    completed = run_cli(["my_models:Tiny", "-p", "out", "-f", "tiny.csv", "-s", "3,8,8"],
                         tmp_path)
     assert completed.returncode == 0, completed.stderr
     assert "Wrote 2 layers to" in completed.stdout
     assert scalesim_layers(tmp_path / "out" / "tiny.csv") == [
         ("conv", 8, 8, 8 * 8 * 3 * 3 * 3 * 4), ("fc", 1, 1, 256 * 5)]
 
-    conv_only = run_cli(["-m", "my_models:Tiny", "-p", "out", "-f", "conv.csv", "-s", "3,8,8",
+    conv_only = run_cli(["my_models:Tiny", "-p", "out", "-f", "conv.csv", "-s", "3,8,8",
                          "--conv-only"], tmp_path)
     assert conv_only.returncode == 0 and "Wrote 1 layers to" in conv_only.stdout
 
@@ -423,7 +423,7 @@ def test_torchvision_models_by_name(tmp_path, name, rows):
     and has the MAC count of the PyTorch model."""
     need("torch", "torchvision")
     import torch
-    completed = run_cli(["-m", name, "-p", str(tmp_path)], tmp_path)
+    completed = run_cli([name, "-p", str(tmp_path)], tmp_path)
     assert completed.returncode == 0, completed.stderr
     assert f"Wrote {rows} layers to" in completed.stdout
 
@@ -434,12 +434,12 @@ def test_torchvision_models_by_name(tmp_path, name, rows):
 
 def test_unknown_model_name_is_an_error(tmp_path):
     need("torch", "torchvision")
-    completed = run_cli(["-m", "not_a_model", "-p", str(tmp_path)], tmp_path)
+    completed = run_cli(["not_a_model", "-p", str(tmp_path)], tmp_path)
     assert completed.returncode == 1
     assert "'not_a_model' is not a torchvision model" in completed.stderr
 
 
-# ---- One command: scalesim.scale -m <model> --------------------------------------------------
+# ---- One command: scalesim.scale --pytorch <model> --------------------------------------------------
 
 def run_simulator(arguments, cwd):
     return subprocess.run([sys.executable, "-m", "scalesim.scale", *arguments], cwd=cwd,
@@ -449,7 +449,7 @@ def run_simulator(arguments, cwd):
 
 
 def test_simulator_runs_your_own_model_in_one_command(tmp_path):
-    """python3 -m scalesim.scale -m package.module:name converts the model and simulates it.
+    """python3 -m scalesim.scale --pytorch package.module:name converts and simulates the model.
 
     The topology file is written to the log dir, next to the run's reports.
     """
@@ -466,7 +466,7 @@ def test_simulator_runs_your_own_model_in_one_command(tmp_path):
     config = tmp_path / "run.cfg"
     config.write_text((harness.REPO_ROOT / "test/data/base.cfg").read_text()
                       .replace("run_name = base", "run_name = one_command"))
-    completed = run_simulator(["-m", "my_models:Tiny", "--input-size", "3,8,8",
+    completed = run_simulator(["--pytorch", "my_models:Tiny", "--input-size", "3,8,8",
                                "-c", str(config), "-p", "out"], tmp_path)
     assert completed.returncode == 0, completed.stderr[-2000:]
     assert "PyTorch model 'my_models:Tiny': wrote 2 layers to" in completed.stdout
@@ -477,10 +477,10 @@ def test_simulator_runs_your_own_model_in_one_command(tmp_path):
 
 
 def test_simulator_runs_a_torchvision_model_by_name(tmp_path):
-    """python3 -m scalesim.scale -m resnet18 simulates all 21 layers (here in bypass mode,
+    """python3 -m scalesim.scale --pytorch resnet18 simulates all 21 layers (in bypass mode,
     which is quick)."""
     need("torch", "torchvision")
-    completed = run_simulator(["-m", "resnet18", "-b", "-p", str(tmp_path / "out"),
+    completed = run_simulator(["--pytorch", "resnet18", "-b", "-p", str(tmp_path / "out"),
                                "-c", str(harness.REPO_ROOT / "configs/scale.cfg")], tmp_path)
     assert completed.returncode == 0, completed.stderr[-2000:]
     assert "PyTorch model 'resnet18': wrote 21 layers to" in completed.stdout
@@ -489,17 +489,17 @@ def test_simulator_runs_a_torchvision_model_by_name(tmp_path):
 
 
 def test_a_model_and_a_topology_file_together_are_rejected(tmp_path):
-    completed = run_simulator(["-m", "resnet18", "-t", "some.csv"], tmp_path)
+    completed = run_simulator(["--pytorch", "resnet18", "-t", "some.csv"], tmp_path)
     assert completed.returncode == 2
-    assert "give a topology file (-t) or a PyTorch model (-m), not both" in completed.stderr
+    assert "give a topology file (-t) or a PyTorch model (--pytorch), not both" in completed.stderr
 
 
 def test_simulator_without_pytorch_gives_install_instructions(monkeypatch, capsys, tmp_path):
-    """-m without PyTorch says what to install. (Runs without PyTorch as well.)"""
+    """--pytorch without PyTorch says what to install. (Runs without PyTorch as well.)"""
     from scalesim import scale
     monkeypatch.setitem(sys.modules, "torch", None)   # makes "import torch" fail
     with pytest.raises(SystemExit) as stopped:
-        scale.main(["-m", "resnet18", "-p", str(tmp_path)])
+        scale.main(["--pytorch", "resnet18", "-p", str(tmp_path)])
     assert stopped.value.code == 1
     assert "pip install -r requirements-torch.txt" in capsys.readouterr().err
 
@@ -507,5 +507,5 @@ def test_simulator_without_pytorch_gives_install_instructions(monkeypatch, capsy
 def test_missing_pytorch_gives_install_instructions(monkeypatch, capsys):
     """Without PyTorch the tool says what to install. (Runs without PyTorch as well.)"""
     monkeypatch.setitem(sys.modules, "torch", None)   # makes "import torch" fail
-    assert torch_to_topo.main(["-m", "resnet18"]) == 1
+    assert torch_to_topo.main(["resnet18"]) == 1
     assert "pip install -r requirements-torch.txt" in capsys.readouterr().err

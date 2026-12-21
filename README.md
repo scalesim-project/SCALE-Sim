@@ -110,10 +110,10 @@ The tool however expects the inputs to be in the convolution format by default. 
 Only the conversion needs PyTorch. Install `torch` and `torchvision` with `pip3 install -r requirements-torch.txt`. You can then simulate ResNet-18 in one command.
 
 ```bash
-python3 -m scalesim.scale -m resnet18 -c configs/scale.cfg
+python3 -m scalesim.scale --pytorch resnet18 -c configs/scale.cfg
 ```
 
-SCALE-Sim writes the model's topology file (21 layers, without downloading weights) to the log directory and simulates it. Use `--input-size C,H,W` for an input other than `3,224,224`. To write the topology file without simulating it, run `python3 -m scalesim.torch_to_topo -m resnet18 -p topologies/custom`. For your own model, use `-m package.module:name`, where `name` is a `torch.nn.Module` or a class or function that returns one when called without arguments. You can also pass the model directly from Python.
+SCALE-Sim writes the model's topology file (21 layers, without downloading weights) to the log directory and simulates it. Use `--input-size C,H,W` for an input other than `3,224,224`. To write the topology file without simulating it, run `python3 -m scalesim.torch_to_topo resnet18 -p topologies/custom`. For your own model, use `--pytorch package.module:name`, where `name` is a `torch.nn.Module` or a class or function that returns one when called without arguments. You can also pass the model directly from Python.
 
 ```python
 from scalesim.torch_to_topo import write_topology

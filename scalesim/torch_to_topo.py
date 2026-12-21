@@ -3,11 +3,11 @@ Create a SCALE-Sim topology file from a PyTorch model.
 
 To simulate a model in one step, give it to the simulator, which uses this module:
 
-    python3 -m scalesim.scale -m resnet18 -c configs/scale.cfg
+    python3 -m scalesim.scale --pytorch resnet18 -c configs/scale.cfg
 
 To write the topology file only:
 
-    python3 -m scalesim.torch_to_topo -m resnet18 -p topologies/custom -f resnet18.csv
+    python3 -m scalesim.torch_to_topo resnet18 -p topologies/custom -f resnet18.csv
 
 or, from Python, for any torch.nn.Module:
 
@@ -434,8 +434,8 @@ def main(argv=None):
     """Command line: write the topology file of a model."""
     parser = argparse.ArgumentParser(
         description="Create a SCALE-Sim topology file from a PyTorch model.",
-        epilog="Example: python3 -m scalesim.torch_to_topo -m resnet18 -p topologies/custom")
-    parser.add_argument('-m', metavar='model', type=str, required=True,
+        epilog="Example: python3 -m scalesim.torch_to_topo resnet18 -p topologies/custom")
+    parser.add_argument('model', type=str,
                         help="A torchvision model name (for example resnet18), or "
                              "package.module:name for your own torch.nn.Module")
     parser.add_argument('-p', metavar='directory', type=str, default='./topologies/custom',
@@ -456,11 +456,11 @@ def main(argv=None):
     except ValueError:
         parser.error(f"--input-size takes whole numbers separated by commas, not "
                      f"'{args.input_size}'")
-    file_name = args.f or args.m.replace(':', '_').replace('.', '_') + '.csv'
+    file_name = args.f or args.model.replace(':', '_').replace('.', '_') + '.csv'
     target = os.path.join(args.p, file_name)
 
     try:
-        model = load_model(args.m)
+        model = load_model(args.model)
         count, not_converted = write_topology(model, target, input_size=input_size,
                                               include_linear=not args.conv_only)
     except (ImportError, ValueError, TypeError, AttributeError) as error:
