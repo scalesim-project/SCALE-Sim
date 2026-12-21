@@ -1,0 +1,6 @@
+# Optional packages for creating a topology file from a PyTorch model
+# (python3 -m scalesim.torch_to_topo). Running SCALE-Sim does not need them.
+# Install with: pip install -r requirements-torch.txt
+torch
+# Only needed to create a torchvision model by name (-m resnet18)
+torchvision
