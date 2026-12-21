@@ -1,0 +1,3 @@
+Layer name, IFMAP Height, IFMAP Width, Filter Height, Filter Width, Channels, Num Filter, Strides, Sparsity,
+sparse_a, 10, 10, 3, 3, 8, 6, 1, 2:4,
+sparse_b, 8, 8, 3, 3, 6, 5, 1, 1:4,

@@ -20,10 +20,18 @@ run_test.sh
 run_test2.sh
 run_debug.sh
 run_benchmark.sh
-test
 test_benchmark*
 result_parser.py
-test*
 configs_test
 benchmark_results
 results/
+
+# Local Python environments and test outputs
+.venv/
+venv/
+__pycache__/
+.pytest_cache/
+sparsity_outputs/
+sim-outputs/
+failed-outputs/
+junit.xml

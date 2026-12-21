@@ -1,0 +1,7 @@
+# Tools for running SCALE-Sim's tests and lint checks (used by CI, see test/README.md).
+# Install with: pip install -e . -r requirements-dev.txt
+pytest>=8.0
+pytest-xdist>=3.5
+pytest-github-actions-annotate-failures>=0.2
+# Pinned so a new pylint release cannot change the score and fail CI by itself.
+pylint==4.2.1
