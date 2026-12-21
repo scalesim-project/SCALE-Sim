@@ -153,11 +153,14 @@ jobs:
             requirements-dev.txt
       - name: Install SCALE-Sim and test tools
         run: python -m pip install -e . -r requirements-dev.txt
+      # Installed from plain clones, not with "pip install git+...": Accelergy's repository
+      # has a submodule for its own tests with an SSH address. pip fetches submodules, and
+      # a CI runner has no SSH key for GitHub, so that install fails.
       - name: Install Accelergy and the Aladdin plug-in (README_accelergy.md)
-        run: >-
-          python -m pip install
-          git+https://github.com/Accelergy-Project/accelergy.git
-          git+https://github.com/Accelergy-Project/accelergy-aladdin-plug-in.git
+        run: |
+          git clone --depth 1 https://github.com/Accelergy-Project/accelergy.git "$RUNNER_TEMP/accelergy"
+          git clone --depth 1 https://github.com/Accelergy-Project/accelergy-aladdin-plug-in.git "$RUNNER_TEMP/accelergy-aladdin-plug-in"
+          python -m pip install "$RUNNER_TEMP/accelergy" "$RUNNER_TEMP/accelergy-aladdin-plug-in"
       - name: Run the Accelergy tests
         run: python -m pytest test/test_feature_flows.py -k "accelergy or repeat"
 
