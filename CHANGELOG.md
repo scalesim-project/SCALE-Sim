@@ -11,6 +11,9 @@ All notable changes to this project will be documented in this file.
   and `FilterSRAMBankBandwidth` words per cycle instead of `Bandwidth`. All three operands
   now use `Bandwidth`; the SRAM bank bandwidths only describe on-chip SRAM lines for custom
   layouts. Results change for configs where these values differ.
+- Custom layouts: every layer used the first row of the layout file. Each layer now uses
+  its own row, and a layout file with fewer rows than the topology has layers is rejected.
+  Results change for layers whose layout row differs from the first.
 
 ### Testing and CI
 - Replaced the shell-script output diffs with a pytest suite (see test/README.md). Pull

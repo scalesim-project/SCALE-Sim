@@ -437,9 +437,9 @@ class operand_matrix(object):
         #ifmap_intraline_factor = [2, 2, 16] # A given fixed dimension order
         #ifmap_intraline_order  = [0, 1, 2] # A given fixed dimension order
         #ifmap_interline_order  = [1+3, 2+3, 0+3] # A given fixed dimension order
-        ifmap_intraline_factor = self.layoututil.get_layer_ifmap_intraline_factor()
-        ifmap_intraline_order = self.layoututil.get_layer_ifmap_intraline_order()
-        ifmap_interline_order = self.layoututil.get_layer_ifmap_interline_order()
+        ifmap_intraline_factor = self.layoututil.get_layer_ifmap_intraline_factor(self.layer_id)
+        ifmap_intraline_order = self.layoututil.get_layer_ifmap_intraline_order(self.layer_id)
+        ifmap_interline_order = self.layoututil.get_layer_ifmap_interline_order(self.layer_id)
         
         # Sanity Checking
         assert np.prod(ifmap_intraline_factor) <= int(self.config.get_ifmap_sram_bandwidth())
@@ -566,9 +566,9 @@ class operand_matrix(object):
         # filter_intraline_factor = [4,16, 1, 1] # A given fixed dimension order
         # filter_intraline_order  = [3, 2, 1, 0] # A given fixed dimension order
         # filter_interline_order  = [0+4, 1+4, 2+4, 3+4] # A given fixed dimension order
-        filter_intraline_factor = self.layoututil.get_layer_filter_intraline_factor()
-        filter_intraline_order  = self.layoututil.get_layer_filter_intraline_order()
-        filter_interline_order  = self.layoututil.get_layer_filter_interline_order()
+        filter_intraline_factor = self.layoututil.get_layer_filter_intraline_factor(self.layer_id)
+        filter_intraline_order  = self.layoututil.get_layer_filter_intraline_order(self.layer_id)
+        filter_interline_order  = self.layoututil.get_layer_filter_interline_order(self.layer_id)
 
         # Sanity Checking
         assert np.prod(filter_intraline_factor) == int(self.config.get_filter_sram_bandwidth())

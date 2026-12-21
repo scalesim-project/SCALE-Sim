@@ -91,6 +91,11 @@ class SimCase:
         return (self.setting("sparsity", "SparsitySupport", "false") or "").lower() == "true"
 
     @property
+    def custom_layout(self) -> bool:
+        return any((self.setting("layout", key, "false") or "").lower() == "true"
+                   for key in ("IfmapCustomLayout", "FilterCustomLayout"))
+
+    @property
     def time_model(self) -> str:
         return self.setting("run_presets", "TimeLinearModel", "None")
 
@@ -458,3 +463,28 @@ def topology_layers(case: SimCase) -> list[Layer]:
         else:
             layers.append(Layer(name, ofmap_px * filt_h * filt_w * channels * filters))
     return layers
+
+
+
+def _csv_rows(path) -> tuple[str, list[str]]:
+    """Header line and non-empty data lines of a topology or layout CSV."""
+    with open(REPO_ROOT / path, encoding="utf-8") as handle:
+        lines = [line.rstrip("\n") for line in handle]
+    return lines[0], [line for line in lines[1:] if line.strip()]
+
+
+def single_layer_case(case: SimCase, index: int, folder) -> SimCase:
+    """`case` reduced to its layer `index`: that topology row and, with a custom layout,
+    that layout row. The files are written to `folder`."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    changes = {}
+    files = [("topology", case.topology)]
+    if case.custom_layout:
+        files.append(("layout", case.layout))
+    for field, source in files:
+        header, rows = _csv_rows(source)
+        target = folder / f"{field}.csv"
+        target.write_text(f"{header}\n{rows[index]}\n", encoding="utf-8")
+        changes[field] = str(target)
+    return dataclasses.replace(case, **changes)

@@ -160,10 +160,13 @@ SCALE-Sim v3 supports advanced memory layout configurations for on-chip buffers.
   - `intraline_order`: Controls dimension ordering within a line
   - `interline_order`: Controls dimension ordering across lines
 
-Layout configurations can be specified in the architecture configuration file using parameters like:
-- `OnChipMemoryBanks`: Total number of on-chip memory banks
-- `OnChipMemoryBankPorts`: Number of ports per bank
-- `IfmapCustomLayout`/`FilterCustomLayout`: Enable custom layouts for tensors
+Layout configurations are specified in the `[layout]` section of the configuration file:
+- `IfmapCustomLayout`/`FilterCustomLayout`: Enable custom layouts for tensors (used in `USER` bandwidth mode)
+- `IfmapSRAMBankNum`/`FilterSRAMBankNum`: Total number of on-chip memory banks
+- `IfmapSRAMBankPort`/`FilterSRAMBankPort`: Number of ports per bank
+- `IfmapSRAMBankBandwidth`/`FilterSRAMBankBandwidth`: Number of words in one SRAM line across all banks (a multiple of the number of banks). These describe the on-chip SRAM only; the DRAM bandwidth of every operand is `Bandwidth` in `[architecture_presets]`
+
+The layouts themselves are given in a layout CSV file passed with `-l`, with one row per layer in the same order as the topology file.
 
 For detailed information about layout features and usage, refer to the documentation in the ```README_layout.md``` file.
 

@@ -104,6 +104,17 @@ class scalesim:
         self.topo.load_arrays(topofile=self.topology_file, mnk_inputs=self.read_gemm_inputs)
         self.layout.load_arrays(layoutfile=self.layout_file, mnk_inputs=self.read_gemm_inputs)
 
+        # With a custom layout, layer i of the topology uses row i of the layout file
+        if self.config.using_ifmap_custom_layout or self.config.using_filter_custom_layout:
+            num_layout_rows = self.layout.get_num_layers()
+            num_layers = self.topo.get_num_layers()
+            if num_layout_rows < num_layers:
+                raise ValueError(
+                    f"Layout file '{self.layout_file}' has {num_layout_rows} row(s) but the "
+                    f"topology has {num_layers} layers. With IfmapCustomLayout or "
+                    "FilterCustomLayout enabled, every layer needs its own row in the layout "
+                    "file, in the same order as the topology.")
+
         #num_layers = self.topo.get_num_layers()
         #self.config.scale_memory_maps(num_layers=num_layers)
 

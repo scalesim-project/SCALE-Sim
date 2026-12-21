@@ -42,8 +42,9 @@ FEATURE_CASES = [
                    ("sparsity", "SparsitySupport", "true"),
                    ("sparsity", "OptimizedMapping", "true")),
     ),
-    # Custom on-chip ifmap layout (SRAM banks and bank conflicts). Single layer: the
-    # simulator currently applies layer 0's layout to every layer.
+    # Custom on-chip layouts for ifmap and filter (SRAM banks and bank conflicts), with a
+    # different layout for each layer. One SRAM line holds IfmapSRAMBankBandwidth (16) ifmap
+    # words or FilterSRAMBankBandwidth (8) filter words, as set in base.cfg.
     SimCase(
         name="layout-os-USER-conv",
         config=BASE_CONFIG,
@@ -52,10 +53,11 @@ FEATURE_CASES = [
         overrides=(("architecture_presets", "Dataflow", "os"),
                    ("run_presets", "InterfaceBandwidth", "USER"),
                    ("layout", "IfmapCustomLayout", "True"),
-                   # The layout's intraline factors (2 x 2 x 8) must fit one bank access.
-                   ("layout", "IfmapSRAMBankBandwidth", "32"),
-                   # With a 1 kB ifmap SRAM this case takes ~15 s instead of ~0.1 s.
-                   ("architecture_presets", "IfmapSramSzkB", "16")),
+                   ("layout", "FilterCustomLayout", "True"),
+                   # With base.cfg's 1 kB SRAMs this case refills so often that it takes
+                   # seconds instead of a fraction of one.
+                   ("architecture_presets", "IfmapSramSzkB", "16"),
+                   ("architecture_presets", "FilterSramSzkB", "16")),
     ),
     # TPU time model: TIME_REPORT in microseconds instead of cycles.
     _variant("ws", "CALC", "conv", name="tpuv5e-ws-CALC-conv",

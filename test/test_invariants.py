@@ -410,3 +410,46 @@ def test_sram_bank_settings_need_a_custom_layout(case, result, tmp_path):
     check(output_differences(result.out_dir, again.out_dir),
           "Changing only the SRAM bank settings changed the output of a run without a custom "
           "layout")
+
+
+# ---- 10. Layers do not affect each other ------------------------------------------------
+
+MULTI_LAYER_CASES = [c for c in INVARIANT_CASES if len(harness.topology_layers(c)) > 1]
+
+
+@pytest.mark.parametrize("case", MULTI_LAYER_CASES, ids=_ids(MULTI_LAYER_CASES))
+def test_layers_do_not_affect_each_other(case, result, tmp_path):
+    """Every layer gives the same reports and traces when it is simulated on its own.
+
+    With a custom layout, "on its own" means with that layer's own row of the layout file,
+    so this also checks that each layer uses its own layout.
+    """
+    problems = []
+    for index, layer in enumerate(harness.topology_layers(case)):
+        alone = harness.run_case(harness.single_layer_case(case, index, tmp_path / f"in{index}"),
+                                 tmp_path / f"out{index}")
+        for name in harness.expected_reports(case):
+            together_report, alone_report = result.report(name), alone.report(name)
+            for column, together_value, alone_value in zip(
+                    together_report.header, together_report.rows[index], alone_report.rows[0]):
+                if column != "LayerID" and not harness.values_match(together_value, alone_value):
+                    problems.append(f"layer {index} ({layer.name}) {name} '{column}': "
+                                    f"{together_value} in the full run, {alone_value} alone")
+        for trace_name in TRACE_NAMES:
+            diff = harness.compare_traces(result.out_dir / f"layer{index}" / trace_name,
+                                          alone.out_dir / "layer0" / trace_name)
+            if diff:
+                problems.append(f"layer {index} ({layer.name}) {trace_name} differs from the "
+                                f"layer simulated alone: {diff[0]}")
+    check(problems, "A layer's results depend on the other layers in the topology")
+
+
+def test_custom_layout_needs_a_row_for_every_layer(tmp_path):
+    """A layout file with fewer rows than the topology has layers is rejected up front."""
+    case = next(c for c in INVARIANT_CASES if c.custom_layout)
+    num_layers = len(harness.topology_layers(case))
+    short_layout = harness.single_layer_case(case, 0, tmp_path / "in").layout
+    with pytest.raises(harness.SimulationError) as failure:
+        harness.run_case(dataclasses.replace(case, layout=short_layout), tmp_path / "out")
+    message = str(failure.value)
+    assert f"has 1 row(s) but the topology has {num_layers} layers" in message, message
