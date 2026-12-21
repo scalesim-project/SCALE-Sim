@@ -1,8 +1,6 @@
 import numpy as np
 
 from krittika.config.krittika_config import KrittikaConfig
-from krittika.compute.vector.vector_os import VectorOS
-from krittika.compute.vector.vector_ws import VectorWS
 from krittika.compute.mat_mul.systolic_mat_mul_os import SystolicMatMulOS
 from krittika.compute.mat_mul.systolic_mat_mul_ws import SystolicMatMulWS
 from krittika.compute.mat_mul.systolic_mat_mul_is import SystolicMatMulIS
@@ -10,9 +8,14 @@ from krittika.compute.simd.simd import simd
 
 
 class ComputeNode:
+    """One core. There are two kinds, which are separate hardware:
+
+    - 'matmul': a systolic array for conv and GEMM layers, with a dataflow (os, ws or is).
+    - 'vector': a SIMD/vector unit for activation layers. It has no dataflow.
+    """
     def __init__(self):
         # Valid identifiers
-        self.valid_compute_units = ['matmul', 'vector', 'simd']
+        self.valid_compute_units = ['matmul', 'vector']
         self.valid_dataflow = ['os', 'ws', 'is']
 
         # Member Objects
@@ -39,14 +42,16 @@ class ComputeNode:
                    compute_unit='matmul',
                    dataflow='ws', optype = 'relu'):
 
+        if compute_unit == 'simd':      # earlier name of the vector unit
+            compute_unit = 'vector'
         assert compute_unit in self.valid_compute_units
-        assert dataflow in self.valid_dataflow
 
         self.config_obj = config
         self.compute_unit = compute_unit
         self.dataflow = dataflow
 
         if compute_unit == 'matmul':
+            assert dataflow in self.valid_dataflow
             if dataflow == 'os':
                 self.selected_compute_node = SystolicMatMulOS()
 
@@ -69,45 +74,7 @@ class ComputeNode:
                 )
 
         elif compute_unit == 'vector':
-            if dataflow == 'os':
-                self.selected_compute_node = VectorOS()
-                if self.operands_valid:
-                    self.selected_compute_node.set_operands(
-                        op_outmat=self.ofmap_matrix,
-                        op_inmat1=self.ifmap_matrix,
-                        op_inmat2=self.filter_matrix
-                    )
-
-
-            elif dataflow == 'ws':
-                self.selected_compute_node = VectorWS()
-                if self.operands_valid:
-                    self.selected_compute_node.set_operands(
-                        op_outmat=self.ofmap_matrix,
-                        op_inmat1=self.ifmap_matrix,
-                        op_inmat2=self.filter_matrix
-                    )
-
-            elif dataflow == 'is':
-                # Not finished: the operands are passed swapped below, which only fits
-                # workloads whose dimensions happen to match. Say so instead of failing
-                # later with "Inner dimensions do not match".
-                raise NotImplementedError("The vector unit does not support the 'is' dataflow yet; "
-                                          "use 'ws' or 'os', or the matmul unit.")
-                self.selected_compute_node = VectorWS()  # pylint: disable=unreachable
-                if self.operands_valid:
-                    self.selected_compute_node.set_operands(
-                        op_outmat=self.ofmap_matrix,
-                        op_inmat1=self.filter_matrix,
-                        op_inmat2=self.ifmap_matrix
-                    )
-
-            num_vec_units = self.config_obj.get_vector_dim()
-            bw_mode = self.config_obj.get_bandwidth_use_mode()
-            bandwidth = self.config_obj.get_interface_bandwidths()[0]
-            self.selected_compute_node.set_params(num_vec_units, bw_mode=bw_mode, bandwidth=bandwidth)
-        
-        elif compute_unit == 'simd':
+            # No dataflow: the unit applies one operation to 'simd length' elements per step
             self.selected_compute_node = simd()
             num_simd_units = self.config_obj.get_simd_length()
             self.selected_compute_node.set_params(num_units=num_simd_units, simd_op = optype)
@@ -129,19 +96,13 @@ class ComputeNode:
         self.operands_valid = True
 
         if self.params_set:
-            if self.dataflow == 'is' and self.compute_unit == 'vector':
-                self.selected_compute_node.set_operands(
-                    op_outmat=self.ofmap_matrix,
-                    op_inmat1=self.filter_matrix,
-                    op_inmat2=self.ifmap_matrix
-                )
-            elif self.compute_unit == 'vector' or self.compute_unit == 'matmul':
+            if self.compute_unit == 'matmul':
                 self.selected_compute_node.set_operands(
                     op_outmat=self.ofmap_matrix,
                     op_inmat1=self.ifmap_matrix,
                     op_inmat2=self.filter_matrix
                 )
-            elif self.compute_unit =='simd':
+            elif self.compute_unit == 'vector':
                 self.selected_compute_node.set_operands(op_matrix=ifmap_opmat)
                 self.selected_compute_node.calc_simd_unit()
 
@@ -169,19 +130,28 @@ class ComputeNode:
     #
     def get_num_compute(self):
         assert self.operands_valid
-        if self.compute_unit in ['matmul', 'vector']:
+        if self.compute_unit == 'matmul':
             num_compute = self.ifmap_matrix.shape[0] * self.ifmap_matrix.shape[1] * self.filter_matrix.shape[1]
-        elif self.compute_unit == 'simd':
+        elif self.compute_unit == 'vector':
             num_compute = self.ifmap_matrix.shape[0] * self.ifmap_matrix.shape[1] 
         return num_compute
+
+    #
+    def get_operand_dims(self):
+        """Shape of the work this core does: (input rows, window size, filter columns) on
+        a matmul core, the shape of the tensor on a vector core."""
+        assert self.operands_valid
+        if self.compute_unit == 'matmul':
+            return self.ifmap_matrix.shape[0], self.ifmap_matrix.shape[1], self.filter_matrix.shape[1]
+        return self.ifmap_matrix.shape
 
     #
     def get_num_units(self):
         assert self.params_set
 
-        if self.compute_unit in ['matmul', 'vector']:
+        if self.compute_unit == 'matmul':
             num_units = self.selected_compute_node.get_num_mac()
-        elif self.compute_unit == 'simd':
+        elif self.compute_unit == 'vector':
             num_units = self.config_obj.get_simd_length()
         return num_units
     
@@ -221,7 +191,3 @@ class ComputeNode:
         assert self.operands_valid
 
         return self.selected_compute_node.get_outmat_writes()
-
-
-
-

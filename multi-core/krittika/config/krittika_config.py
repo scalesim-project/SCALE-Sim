@@ -6,6 +6,9 @@ class KrittikaConfig:
 
         self.run_name = 'default_run_name'
 
+        # TPU generation whose latency models turn cycles into time (TIME_REPORT.csv)
+        self.time_model = 'TPUv4'
+
         #
         self.num_compute_cores = 1
         self.matmul_present = True
@@ -15,9 +18,8 @@ class KrittikaConfig:
         self.matmul_arr_col = 1
         self.matmul_default_dataflow = 'ws'
 
-        self.vector_dim = 1
-        self.vector_default_dataflow = 'ws'
-
+        # A vector core is a SIMD unit that works on 'simd_length' elements per step.
+        # It has no array dimensions and no dataflow.
         self.simd_length = 1
 
         self.default_ifmap_offset = 0
@@ -55,6 +57,12 @@ class KrittikaConfig:
         section = 'GENERAL'
         self.run_name = cfg.get(section, 'Run Name')
 
+        # Optional: TPUv4 if the key is absent
+        time_model = cfg.get(section, 'Time Model', fallback=self.time_model).strip()
+        assert time_model.lower() in ['tpuv4', 'tpuv6e'], \
+            'Invalid time model: ' + time_model + '. Supported vals: [TPUv4, TPUv6e]'
+        self.time_model = time_model
+
         section = 'COMPUTE'
         self.num_compute_cores = int(cfg.get(section, 'Num Compute Cores'))
 
@@ -72,17 +80,9 @@ class KrittikaConfig:
             self.matmul_present = False
 
         vector_present_str = cfg.get(section, 'Vector Core Present')
-        if vector_present_str in ['true', 'True', 'TRUE']:
-            self.vector_present = True
-            self.vector_dim = int(cfg.get(section, 'Vector Dim'))
-
-            vector_default_dataflow = cfg.get(section, 'Vector Default Dataflow')
-
-            assert vector_default_dataflow in ['os', 'ws', 'is'], 'Invalid dataflow: ' + str(vector_default_dataflow)
-            self.vector_default_dataflow = vector_default_dataflow
-
-        else:
-            self.vector_present = False
+        # 'Vector Dim' and 'Vector Default Dataflow' of older config files are not used:
+        # a vector core has no array and no dataflow, only a SIMD length.
+        self.vector_present = vector_present_str in ['true', 'True', 'TRUE']
 
         simd_length = int(cfg.get(section, 'simd length'))
         assert simd_length > 0, 'SIMD length must be greater than 0'
@@ -144,8 +144,7 @@ class KrittikaConfig:
                         matmul_valid=True, vector_valid=True,
                         matmul_arr_row=1, matmul_arr_col=1,
                         matmul_dataflow='',
-                        vector_macs=1, vector_dataflow='',
-                        simd_length=1,
+                        simd_length=1, time_model='TPUv4',
                         ifmap_offset=0, filter_offset=10**7, ofmap_offset=2*10**7,
                         partition_mode='',
                         ifmap_sram_kb=1, filter_sram_kb=1, ofmap_sram_kb=1,
@@ -156,9 +155,8 @@ class KrittikaConfig:
         assert run_name != '', 'Please provide a valid run name'
         assert matmul_arr_row > 0 and matmul_arr_col > 0, 'Dimensions should be non zero and positive'
         assert matmul_dataflow in ['os', 'ws', 'is'], 'Invalid dataflow: ' + matmul_dataflow
-        assert vector_macs > 0, 'Vector dimensions should be non zero and positive'
-        assert vector_dataflow in ['os', 'ws', 'is'], 'Invalid dataflow: ' + vector_dataflow
         assert simd_length > 0, 'SIMD length must be greater than 0'
+        assert time_model.lower() in ['tpuv4', 'tpuv6e'], 'Invalid time model: ' + time_model
         assert ifmap_offset >= 0, 'Offsets should be non negative integers'
         assert filter_offset >= 0, 'Offsets should be non negative integers'
         assert ofmap_offset >= 0, 'Offsets should be non negative integers'
@@ -177,9 +175,8 @@ class KrittikaConfig:
         self.set_compute_unit_valids(matmul_valid=matmul_valid, vector_valid=vector_valid)
         self.set_matmul_dims(arr_row=matmul_arr_row, arr_col=matmul_arr_col)
         self.set_matmul_dataflow(input_dataflow=matmul_dataflow)
-        self.set_vector_dim(vector_mac=vector_macs)
-        self.set_vector_dataflow(input_dataflow=vector_dataflow)
         self.set_simd_length(simd_length=simd_length)
+        self.time_model = time_model
         self.set_operand_offsets(ifmap_offset=ifmap_offset, filter_offset=filter_offset, ofmap_offset=ofmap_offset)
         self.set_partition_mode(part_mode=partition_mode)
         self.set_per_unit_sram_sizes_kb(ifmap_sram_kb=ifmap_sram_kb, filter_sram_kb=filter_sram_kb,
@@ -216,20 +213,6 @@ class KrittikaConfig:
         assert input_dataflow in ['os', 'ws', 'is'], 'Invalid dataflow: ' + input_dataflow
 
         self.matmul_default_dataflow = input_dataflow
-
-    #
-    def set_vector_dim(self, vector_mac=1):
-        assert self.config_valid and self.vector_present
-        assert vector_mac > 0, 'Dimensions should be non zero and positive'
-
-        self.vector_dim = vector_mac
-
-    #
-    def set_vector_dataflow(self, input_dataflow=''):
-        assert self.config_valid and self.vector_present
-        assert input_dataflow in ['os', 'ws', 'is'], 'Invalid dataflow: ' + input_dataflow
-
-        self.vector_default_dataflow = input_dataflow
 
     #
     def set_simd_length(self, simd_length=1):
@@ -311,14 +294,9 @@ class KrittikaConfig:
         return self.matmul_default_dataflow
 
     #
-    def get_vector_dim(self):
-        assert self.config_valid and self.vector_present
-        return self.vector_dim
-
-    #
-    def get_vector_dataflow(self):
-        assert self.config_valid and self.vector_present
-        return self.vector_default_dataflow
+    def get_time_model(self):
+        assert self.config_valid
+        return self.time_model
 
     #
     def get_simd_length(self):
@@ -367,6 +345,7 @@ class KrittikaConfig:
         section = 'GENERAL'
         cp.add_section(section)
         cp.set(section, 'Run Name', str(self.run_name))
+        cp.set(section, 'Time Model', str(self.time_model))
 
         section = 'COMPUTE'
         cp.add_section(section)
@@ -379,10 +358,7 @@ class KrittikaConfig:
             cp.set(section, 'MatMul ArrCol', str(self.matmul_arr_col))
             cp.set(section, 'MatMul Default Dataflow', str(self.matmul_default_dataflow))
 
-        if self.vector_present:
-            cp.set(section, 'Vector Dim', str(self.vector_dim))
-            cp.set(section, 'Vector Default Dataflow', str(self.vector_default_dataflow))
-
+        cp.set(section, 'SIMD Length', str(self.simd_length))
         cp.set(section, 'Partition Strategy', str(self.partition_mode))
 
         section = 'MEMORY'

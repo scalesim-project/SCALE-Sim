@@ -7,6 +7,7 @@ from scalesim.memory.double_buffered_scratchpad_mem import double_buffered_scrat
 from krittika.config.krittika_config import KrittikaConfig
 from krittika.partition_manager import PartitionManager
 from krittika.compute.compute_node import ComputeNode
+from krittika.time_model import TimeModel
 
 
 class SingleLayerSim:
@@ -31,6 +32,7 @@ class SingleLayerSim:
         self.num_filter_part = 0
         self.compute_node_list = []
         self.all_node_mem_objects = []
+        self.simd_operand_matrix = None     # input of an activation layer
 
         #
         self.log_top_path = './'
@@ -41,6 +43,10 @@ class SingleLayerSim:
         self.overall_util_list = []
         self.mapping_eff_list = []
         self.compute_util_list = []
+
+        # Time report: time of each core in microseconds, and the model it comes from
+        self.core_time_list = []
+        self.time_model_name = ''
 
         self.ifmap_sram_reads_list = []
         self.filter_sram_reads_list = []
@@ -111,6 +117,10 @@ class SingleLayerSim:
     def run_compute_all_parts(self):
         ifmap_matrix, filter_matrix, ofmap_matrix = self.op_mat_obj.get_all_operand_matrix()
         compute_unit, opt_dataflow = self.partitioner_obj.get_opt_compute_params(layer_id=self.layer_id)
+        if compute_unit != 'matmul':
+            raise ValueError(f"Layer {self.layer_id} is a conv or GEMM layer assigned to '{compute_unit}' "
+                             "cores. Conv and GEMM layers run on matmul cores; vector cores run "
+                             "activation layers only.")
         input_rows_per_part = math.ceil(ifmap_matrix.shape[0] / self.num_input_part)
         filter_cols_per_part = math.ceil(filter_matrix.shape[1] / self.num_filter_part)
 
@@ -144,7 +154,12 @@ class SingleLayerSim:
         
     #
     def run_simd_all_parts(self, operand_matrix, optype = 'relu'):
-        
+        _, use_vector = self.config_obj.get_compute_unit_valids()
+        if not use_vector:
+            raise ValueError(f"Layer {self.layer_id} is an activation layer and needs vector cores, "
+                             "but the config has 'Vector Core Present = False'.")
+
+        self.simd_operand_matrix = operand_matrix
         self.num_input_part = 1
         self.num_filter_part = self.config_obj.get_num_cores()
 
@@ -159,10 +174,12 @@ class SingleLayerSim:
                     operand_row_end = operand_matrix.shape[0]
 
                 operand_part = operand_matrix[operand_row_start: operand_row_end, :]
+                if operand_part.shape[0] == 0:
+                    continue    # fewer rows than cores: the remaining cores have no work
 
                 this_part_compute_node = ComputeNode()
                 this_part_compute_node.set_params(config=self.config_obj,
-                                                  compute_unit='simd', optype = optype)
+                                                  compute_unit='vector', optype = optype)
 
                 this_part_compute_node.set_operands(ifmap_opmat=operand_part)
 
@@ -216,8 +233,12 @@ class SingleLayerSim:
 
 
     # 
-    def gather_simd_report_items_across_cores(self):
+    def gather_simd_report_items_across_cores(self, time_model=None, optype='relu'):
         assert self.compute_done
+        if time_model is None:
+            time_model = TimeModel()
+        self.time_model_name = time_model.activation_model_name(optype)
+
         for core_id in range(len(self.compute_node_list)):
             compute_system = self.compute_node_list[core_id]
 
@@ -238,9 +259,16 @@ class SingleLayerSim:
             self.mapping_eff_list += [mapping_eff]
             self.compute_util_list += [compute_util]
 
+            # Time report
+            self.core_time_list += [time_model.get_vector_core_time(optype,
+                                                                    compute_system.get_operand_dims())]
+
     #
-    def gather_report_items_across_cores(self):
+    def gather_report_items_across_cores(self, time_model=None):
         assert self.compute_done and self.mem_traces_done
+        if time_model is None:
+            time_model = TimeModel()
+        self.time_model_name = time_model.matmul_model_name()
 
         for core_id in range(len(self.compute_node_list)):
             compute_system = self.compute_node_list[core_id]
@@ -261,6 +289,11 @@ class SingleLayerSim:
             self.overall_util_list += [overall_util]
             self.mapping_eff_list += [mapping_eff]
             self.compute_util_list += [compute_util]
+
+            # Time report
+            input_rows, window_size, filter_cols = compute_system.get_operand_dims()
+            self.core_time_list += [time_model.get_matmul_core_time(total_cycles, input_rows,
+                                                                    filter_cols, window_size)]
 
             # BW report
             ifmap_sram_reads = compute_system.get_ifmap_requests()
@@ -356,7 +389,10 @@ class SingleLayerSim:
             self.check_and_build(this_core_dir)
 
     def get_ofmap_operand_matrix(self):
-        
+        # An activation layer's output has the shape of its input
+        if self.simd_operand_matrix is not None:
+            return self.simd_operand_matrix
+
         if not self.compute_done:
             self.run_compute_all_parts()
 

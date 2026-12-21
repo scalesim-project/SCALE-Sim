@@ -18,10 +18,36 @@ import numpy as np
 
 FORMAT_VERSION = 1
 MODEL_SUFFIX = ".npz"
+MODEL_ROOT = Path(__file__).parent / "ml_model"
+
+# Features the shipped models take, all derived from the shape of the operator's first
+# input (see shape_features).
+SHAPE_FEATURES = ("d0", "d1", "d2", "size", "log2_size")
 
 # One entry per tree node, all trees of a model stored back to back.
 _NODE_ARRAYS = ("feature", "threshold", "missing_go_to_left", "left", "right",
                 "is_leaf", "value")
+
+
+def shape_to_3d(shape):
+    """
+    Turn a tensor shape of any rank into the (d0, d1, d2) the models take: shorter shapes
+    are padded with 1s, dimensions beyond the third are multiplied into d2.
+    """
+    dims = [int(d) for d in shape]
+    if len(dims) > 3:
+        dims = dims[:2] + [int(np.prod(dims[2:]))]
+    dims += [1] * (3 - len(dims))
+    return tuple(dims)
+
+
+def shape_features(shape):
+    """The model features of a tensor shape, as a dict keyed by SHAPE_FEATURES."""
+    d0, d1, d2 = shape_to_3d(shape)
+    size = d0 * d1 * d2
+    return {"d0": d0, "d1": d1, "d2": d2, "size": size,
+            # float32 on purpose: the models were fitted on this feature in float32
+            "log2_size": np.float32(np.log2(max(size, 1)))}
 
 
 class OpLatencyModel:
@@ -139,6 +165,15 @@ class OpLatencyModel:
         terms = np.concatenate(
             [np.full((num_rows, 1), self.baseline), self.value[node]], axis=1)
         return np.cumsum(terms, axis=1)[:, -1]
+
+    def predict_shape(self, shape):
+        """Predict the latency (in microseconds) for a first-input tensor of ``shape``."""
+        values = shape_features(shape)
+        unknown = [name for name in self.features if name not in values]
+        if unknown:
+            raise ValueError(f"{self.op_name}: the model needs features that a shape does "
+                             f"not give: {', '.join(unknown)}")
+        return float(self.predict([float(values[name]) for name in self.features])[0])
 
     def save(self, path):
         """Write the model to ``path`` (.npz with NumPy arrays only)."""
@@ -275,3 +310,8 @@ def load_models(model_dir):
             "scalesim/latency_model/ml_model/op_calibration.py export "
             f"--model-dir {model_dir}")
     return models
+
+
+def generation_model_dir(generation):
+    """Folder of the shipped operator models of a TPU generation ('TPUv4', 'TPUv6e')."""
+    return MODEL_ROOT / str(generation).lower()

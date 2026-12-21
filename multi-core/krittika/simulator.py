@@ -9,6 +9,7 @@ from scalesim.layout_utils import layouts
 from krittika.config.krittika_config import KrittikaConfig
 from krittika.partition_manager import PartitionManager
 from krittika.single_layer_sim import SingleLayerSim
+from krittika.time_model import TimeModel
 
 
 class Simulator:
@@ -17,6 +18,7 @@ class Simulator:
         self.config_obj = KrittikaConfig()
         self.partition_obj = PartitionManager()
         self.workload_obj = WorkloadManager()
+        self.time_model_obj = TimeModel()
 
         # State
         self.verbose = True
@@ -36,6 +38,8 @@ class Simulator:
         self.bandwidth_report_ready = False
         self.detailed_report_avg_items = []
         self.detailed_report_ready = False
+        self.time_report_items = []
+        self.time_report_ready = False
         
         # Flags
         self.params_valid = False
@@ -52,6 +56,7 @@ class Simulator:
                    ):
         # Read the user input and files and prepare the objects
         self.config_obj.read_config_from_file(filename=config_filename)
+        self.time_model_obj = TimeModel(self.config_obj.get_time_model())
 
         self.workload_obj = WorkloadManager()
         self.workload_obj.read_topologies(workload_filename=workload_filename)
@@ -129,8 +134,13 @@ class Simulator:
                     if self.verbose:
                         print('SAVING TRACES')
                     this_layer_sim.save_traces()
-                this_layer_sim.gather_report_items_across_cores()
+                this_layer_sim.gather_report_items_across_cores(time_model=self.time_model_obj)
             elif (layer_params[0] in ['activation']):
+                # An activation layer works on the output of the layer before it
+                if layer_id == 0:
+                    raise ValueError('Layer 0 is an activation layer. An activation layer works on '
+                                     'the output of the layer before it, so the workload has to '
+                                     'start with a conv or GEMM layer.')
                 op_matrix = self.single_layer_objects_list[layer_id-1].get_ofmap_operand_matrix()
 
                 this_layer_sim = SingleLayerSim()
@@ -140,10 +150,14 @@ class Simulator:
                                       layer_id=layer_id,
                                       log_top_path=self.top_path,
                                       verbosity=self.verbose)
-                this_layer_sim.run_simd_all_parts(operand_matrix=op_matrix, optype = layer_params[1])
+                # layer_params is ['activation', layer id, function, ...]
+                activations = layer_params[2:]
+                assert len(activations) > 0, 'Layer ' + str(layer_id) + ': no activation function given'
+                this_layer_sim.run_simd_all_parts(operand_matrix=op_matrix, optype=activations[0])
                 self.single_layer_objects_list += [this_layer_sim]
                 
-                this_layer_sim.gather_simd_report_items_across_cores()
+                this_layer_sim.gather_simd_report_items_across_cores(time_model=self.time_model_obj,
+                                                                     optype=activations)
 
 
             
@@ -155,9 +169,11 @@ class Simulator:
         self.create_cycles_report_structures()
         self.create_bandwidth_report_structures()
         self.create_detailed_report_structures()
+        self.create_time_report_structures()
         self.save_all_cycle_reports()
         self.save_all_bw_reports()
         self.save_all_detailed_reports()
+        self.save_time_report()
 
 
     # Report generation
@@ -256,6 +272,30 @@ class Simulator:
 
            
         self.detailed_report_ready = True
+
+    def create_time_report_structures(self):
+        assert self.runs_done
+
+        for lid in range(self.workload_obj.get_num_layers()):
+            this_layer_sim_obj = self.single_layer_objects_list[lid]
+            unit, _ = self.partition_obj.get_opt_compute_params(layer_id=lid)
+            # The cores of a layer work in parallel: the layer takes as long as its slowest core
+            layer_time = TimeModel.get_layer_time(this_layer_sim_obj.core_time_list)
+            self.time_report_items += [[layer_time, unit, len(this_layer_sim_obj.core_time_list),
+                                        this_layer_sim_obj.time_model_name]]
+
+        self.time_report_ready = True
+
+    def save_time_report(self):
+        """TIME_REPORT.csv: the time of each layer on the TPU generation named by 'Time Model'
+        in the config (see krittika/time_model.py)."""
+        assert self.time_report_ready
+
+        time_report_name = self.top_path + 'traces' + '/TIME_REPORT.csv'
+        with open(time_report_name, 'w+') as time_report:
+            time_report.write('LayerID, Time (us), Compute Unit, Cores Used, Time Model,\n')
+            for lid, items in enumerate(self.time_report_items):
+                time_report.write(str(lid) + ', ' + ', '.join([str(x) for x in items]) + ',\n')
 
     def save_all_cycle_reports(self):
         assert self.cycles_report_ready

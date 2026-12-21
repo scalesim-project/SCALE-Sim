@@ -284,14 +284,9 @@ class NonComputeLatencyPredictor:
         Returns:
             DataFrame with features: d0, d1, d2, size, log2_size
         """
-        df = pd.DataFrame({
-            "d0": [s[0] for s in shapes],
-            "d1": [s[1] for s in shapes],
-            "d2": [s[2] for s in shapes],
-        })
-        df["size"] = df["d0"] * df["d1"] * df["d2"]
-        df["log2_size"] = np.log2(df["size"].clip(lower=1)).astype(np.float32)
-        return df
+        from scalesim.latency_model.op_model import SHAPE_FEATURES, shape_features
+        return pd.DataFrame([shape_features(shape) for shape in shapes],
+                            columns=list(SHAPE_FEATURES))
     
     def _opinfo_to_shape(self, op: 'OpInfo') -> Tuple[int, int, int]:
         """
@@ -319,23 +314,8 @@ class NonComputeLatencyPredictor:
         shorter shapes are padded with 1s, trailing dimensions beyond the third are
         multiplied into d2.
         """
-        shape = tuple(int(d) for d in shape)
-
-        # Pad to 3D
-        if len(shape) == 0:
-            return (1, 1, 1)
-        elif len(shape) == 1:
-            return (shape[0], 1, 1)
-        elif len(shape) == 2:
-            return (shape[0], shape[1], 1)
-        elif len(shape) == 3:
-            return (shape[0], shape[1], shape[2])
-        else:
-            # For higher dimensions, flatten trailing dims
-            d0 = shape[0]
-            d1 = shape[1]
-            d2 = int(np.prod(shape[2:]))
-            return (d0, d1, d2)
+        from scalesim.latency_model.op_model import shape_to_3d
+        return shape_to_3d(shape)
     
     def _get_model_for_op(self, op_name: str) -> Optional[Any]:
         """
@@ -377,8 +357,7 @@ class NonComputeLatencyPredictor:
             model = self.models.get(op_name)
         if model is None:
             return None
-        features = self._make_features([self.shape_to_3d(shape)])
-        return float(self._predict(model, features)[0])
+        return model.predict_shape(shape)
 
     def predict_op_latency(self, op: 'OpInfo') -> Optional[float]:
         """
