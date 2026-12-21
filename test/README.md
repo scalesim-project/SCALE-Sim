@@ -1,6 +1,6 @@
 # SCALE-Sim tests
 
-CI runs these tests on every pull request (`.github/workflows/ci.yml`). The jobs are
+On every pull request, the CI workflow (`.github/workflows/ci.yml`) runs
 **Lint**, **Tests** (Python 3.11 and 3.14), **TPU latency (StableHLO)**, **PyTorch input**,
 **Ramulator flow**, **Accelergy flow**, **Golden files** and **CI result**. The **CI result**
 check on the pull request is green only if every other job passed. When it is red, each
@@ -30,7 +30,7 @@ Plain `pytest` also works (one process). To run part of the suite, use
 | `test_utilities.py` | The report loader, `get_total_cycles()` and whether every file in `configs/` loads. |
 | `test_ramulator_trace.py` | Reads with a Ramulator latency trace. |
 | `test_tpu_latency.py` | Bypass mode, StableHLO input and the operator latency models. |
-| `test_torch_to_topo.py` | Topology files from PyTorch models. Checks the rows, output sizes and MAC counts against PyTorch. |
+| `test_torch_to_topo.py` | Topology rows, output sizes and MAC counts for PyTorch models, including function calls and attention. |
 | `test_multicore.py` | The multi-core simulator. |
 | `test_feature_flows.py` | The Ramulator and Accelergy flows end to end. |
 
@@ -71,7 +71,8 @@ noise between Python and NumPy versions. Traces must match exactly.
 Some tests need tools outside `requirements.txt`.
 
 - StableHLO input (`tpu`) needs `jax` and `jaxlib` from [requirements-tpu.txt](../requirements-tpu.txt).
-- PyTorch input (`torch`) needs `torch` and `torchvision` from [requirements-torch.txt](../requirements-torch.txt).
+- PyTorch input (`torch`) needs `torch`. Tests that load models by name also need `torchvision`.
+  Both are listed in [requirements-torch.txt](../requirements-torch.txt).
 - The Ramulator flow (`ramulator`) needs a [built copy of Ramulator](../README_ramulator.md).
 - The Accelergy flow (`accelergy`) needs [`accelergy` with the Aladdin plug-in](../README_accelergy.md).
 

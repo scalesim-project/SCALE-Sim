@@ -105,26 +105,43 @@ The tool however expects the inputs to be in the convolution format by default. 
 
 ```$ python3 <scale sim repo root>/scalesim/scale.py -c <path_to_config_file> -t <path_to_mnk_topology_file> -i gemm```
 
-### Creating a topology file from a PyTorch model
+### Simulating a PyTorch model
 
-Only the conversion needs PyTorch. Install `torch` and `torchvision` with `pip3 install -r requirements-torch.txt`. You can then simulate ResNet-18 in one command.
+To simulate ResNet-18, run
 
 ```bash
 python3 -m scalesim.scale --pytorch resnet18 -c configs/scale.cfg
 ```
 
-SCALE-Sim writes the model's topology file (21 layers, without downloading weights) to the log directory and simulates it. Use `--input-size C,H,W` for an input other than `3,224,224`. To write the topology file without simulating it, run `python3 -m scalesim.torch_to_topo resnet18 -p topologies/custom`. For your own model, use `--pytorch package.module:name`, where `name` is a `torch.nn.Module` or a class or function that returns one when called without arguments. You can also pass the model directly from Python.
+SCALE-Sim creates the model without downloading weights, writes its 21 layers to `resnet18_topology.csv` in the log directory and simulates it.
+
+Install the optional dependencies with `pip3 install -r requirements-torch.txt`. PyTorch input needs `torch`, and loading a torchvision model by name also needs `torchvision`. Other runs do not need PyTorch.
+
+- For your own model, use `--pytorch package.module:name`. Here `name` is a `torch.nn.Module` or a class or function that returns one when called without arguments.
+- Use `--input-size C,H,W` to change the default input shape of `3,224,224`. Leave out the batch dimension.
+- Use either `--pytorch` or `-t`. Giving both is an error. Omitting both selects the default topology file.
+
+To write the topology file without running the simulator, pass the model name as the first argument.
+
+```bash
+python3 -m scalesim.torch_to_topo resnet18 -p topologies/custom
+```
+
+You can also pass a model directly from Python.
 
 ```python
 from scalesim.torch_to_topo import write_topology
 write_topology(model, "my_model.csv", input_size=(3, 224, 224))
 ```
 
-The converter writes 1-D and 2-D convolutions, fully connected layers and matrix multiplications in the order they run. Since SCALE-Sim convolutions have no padding, the IFMAP dimensions include the padding the layer reads so that output sizes and MAC counts match PyTorch.
+For other inputs, pass a tensor or a tuple of tensors as `example_input`.
 
-- The converter sees these operations however the model calls them: as `torch.nn` layers, as functions such as `torch.nn.functional.conv2d` and `torch.matmul`, or with the `@` operator. Attention is written as its matrix multiplications, one pair per head.
-- The converter lists transposed convolutions, 3-D convolutions, recurrent layers and `einsum` because the topology format cannot represent them.
-- The format has one stride. If a layer needs different strides in the two directions, conversion stops with an error naming the layer.
+The converter records 1-D and 2-D convolutions, fully connected layers and matrix multiplications in execution order, whether called as `torch.nn` layers, functions or with `@`. Attention produces one pair of matrix multiplication rows per head. Because SCALE-Sim convolutions have no padding, the IFMAP dimensions include the padding the layer reads so that output sizes and MAC counts match PyTorch.
+
+**Limits**
+
+- The converter lists operations the topology format cannot represent, including transposed convolutions, 3-D convolutions, recurrent layers, `einsum`, `tensordot` and bilinear layers.
+- If a convolution uses different strides in the two directions, conversion stops with an error naming the layer.
 - For dilated convolutions, the MAC count is correct but the area read is not modeled.
 
 See [scalesim/torch_to_topo.py](scalesim/torch_to_topo.py) for details. For models with other operations, see [StableHLO (`.mlir`) input](topologies/stablehlo/README.md).
