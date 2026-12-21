@@ -88,8 +88,11 @@ class SystolicMatMulIS:
 
     #
     def create_all_operand_demand_matrix(self):
-        self.create_input_operand_demand_matrices()
-        self.create_out_operand_demand_matrix()
+        # Build all three through scalesim's own entry point, which also marks them as
+        # ready. Building them one by one left them unmarked, so the first getter rebuilt
+        # everything and every SRAM access was counted twice.
+        assert self.operands_valid, 'Set the operands first'
+        self.compute_unit.create_demand_matrices()
 
     #
     def get_mat1_operand_demand_matrix(self):

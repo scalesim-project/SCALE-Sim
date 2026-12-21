@@ -23,7 +23,7 @@ class VectorOS:
         self.operands_valid = False
 
     #
-    def set_params(self, num_units=1):
+    def set_params(self, num_units=1, bw_mode="CALC", bandwidth=1):
 
         assert num_units > 0, 'Invalid number of units'
         self.num_units = num_units
@@ -31,6 +31,10 @@ class VectorOS:
         config_vec[1] = int(self.num_units)
         config_vec[2] = 1
         config_vec[9] = 'os'
+        # Same bandwidth settings as the matmul units: the default list ends with the
+        # topology path, where update_from_list() expects the bandwidth mode.
+        config_vec[10] = bw_mode
+        config_vec.append(bandwidth)
         self.compute_unit_cfg.update_from_list(config_vec)
 
         self.params_set = True
@@ -86,9 +90,11 @@ class VectorOS:
 
     #
     def create_all_operand_demand_matrix(self):
-        self.create_mat_operand_demand_matrix()
-        self.create_vec_operand_demand_matrix()
-        self.create_out_operand_demand_matrix()
+        # Build all three through scalesim's own entry point, which also marks them as
+        # ready. Building them one by one left them unmarked, so the first getter rebuilt
+        # everything and every SRAM access was counted twice.
+        assert self.operands_valid, 'Set the operands first'
+        self.compute_unit.create_demand_matrices()
 
     #
     def get_mat_operand_demand_matrix(self):
@@ -146,6 +152,10 @@ class VectorOS:
     def get_vec_reads(self):
         assert self.operands_valid, 'Set the operands first'
         return self.compute_unit.get_filter_requests()
+
+    # ComputeNode asks every kind of unit for its reads under these names
+    get_mat1_reads = get_mat_reads
+    get_mat2_reads = get_vec_reads
 
     #
     def get_outmat_writes(self):

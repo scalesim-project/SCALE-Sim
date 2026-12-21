@@ -89,7 +89,12 @@ class ComputeNode:
                     )
 
             elif dataflow == 'is':
-                self.selected_compute_node = VectorWS()
+                # Not finished: the operands are passed swapped below, which only fits
+                # workloads whose dimensions happen to match. Say so instead of failing
+                # later with "Inner dimensions do not match".
+                raise NotImplementedError("The vector unit does not support the 'is' dataflow yet; "
+                                          "use 'ws' or 'os', or the matmul unit.")
+                self.selected_compute_node = VectorWS()  # pylint: disable=unreachable
                 if self.operands_valid:
                     self.selected_compute_node.set_operands(
                         op_outmat=self.ofmap_matrix,
@@ -98,7 +103,9 @@ class ComputeNode:
                     )
 
             num_vec_units = self.config_obj.get_vector_dim()
-            self.selected_compute_node.set_params(num_vec_units)
+            bw_mode = self.config_obj.get_bandwidth_use_mode()
+            bandwidth = self.config_obj.get_interface_bandwidths()[0]
+            self.selected_compute_node.set_params(num_vec_units, bw_mode=bw_mode, bandwidth=bandwidth)
         
         elif compute_unit == 'simd':
             self.selected_compute_node = simd()

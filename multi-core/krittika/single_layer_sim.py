@@ -186,7 +186,9 @@ class SingleLayerSim:
 
             this_part_mem = double_buffered_scratchpad()
             this_part_mem.set_params(verbose=self.verbose,
-                                     estimate_bandwidth_mode=bandwidth_mode,
+                                     # True only in CALC mode (the mode is a string, so passing it
+                                     # as it is always selected the estimate-bandwidth buffers)
+                                     estimate_bandwidth_mode=(bandwidth_mode == 'CALC'),
                                      ifmap_buf_size_bytes=per_core_ifmap_buf_size,
                                      filter_buf_size_bytes=per_core_fitler_buf_size,
                                      ofmap_buf_size_bytes=per_core_ofmap_buf_size,

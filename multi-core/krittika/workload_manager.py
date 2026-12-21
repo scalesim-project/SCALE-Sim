@@ -149,6 +149,11 @@ class WorkloadManager:
 
 
     #
+    def get_layer_sparsity_ratio(self, layer_id=0):
+        """N:M sparsity ratio of the layer. The multi-core model is dense: 1:1."""
+        return 1, 1
+
+    #
     def get_layer_strides(self, layer_id=0):
         if not (self.topo_valid or self.num_layers - 1 < layer_id):
             print("ERROR: topologies.get_layer_strides: Invalid layer id")

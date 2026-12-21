@@ -5,6 +5,7 @@ import logging
 from krittika.workload_manager import WorkloadManager
 from scalesim.scale_config import scale_config
 from scalesim.compute.operand_matrix import operand_matrix
+from scalesim.layout_utils import layouts
 from krittika.config.krittika_config import KrittikaConfig
 from krittika.partition_manager import PartitionManager
 from krittika.single_layer_sim import SingleLayerSim
@@ -69,15 +70,16 @@ class Simulator:
         self.verbose = verbose
         self.trace_gen_flag = save_traces
 
-        # Check whether user input path is valid.
-        # If so, use this path to save the reports. Otherwise, use the current working directory.
-        full_top_path = os.path.join(os.getcwd(), reports_dir_path)
-        full_top_path = os.path.join(full_top_path, '')
-        if (os.path.exists(full_top_path)):
+        # Reports and traces are written under <reports_dir_path>/traces. Create the folder
+        # if it does not exist yet.
+        full_top_path = os.path.join(os.path.abspath(reports_dir_path), '')
+        try:
+            os.makedirs(os.path.join(full_top_path, 'traces'), exist_ok=True)
             self.top_path = full_top_path
-        else:
-            logging.warning('Invalid output path, please check your input. Falling back to current working directory.')
+        except OSError:
+            logging.warning('Cannot create the output path %s. Falling back to current working directory.', full_top_path)
             self.top_path = './'
+            os.makedirs('./traces', exist_ok=True)
 
         self.params_valid = True
 
@@ -106,8 +108,10 @@ class Simulator:
             this_layer_op_mat_obj = operand_matrix()
             layer_params = self.workload_obj.get_layer_params(layer_id)
             if (layer_params[0] in ['conv', 'gemm']):
+                # No custom SRAM layout in the multi-core model: an empty layout object
                 this_layer_op_mat_obj.set_params(config_obj=single_arr_config,
                                              topoutil_obj=self.workload_obj,
+                                             layoututil_obj=layouts(),
                                              layer_id=layer_id)
                 this_layer_op_mat_obj.create_operand_matrices()
 
@@ -121,9 +125,10 @@ class Simulator:
                 this_layer_sim.run()
                 self.single_layer_objects_list += [this_layer_sim]
 
-                if self.verbose:
-                    print('SAVING TRACES')
-                this_layer_sim.save_traces()
+                if self.trace_gen_flag:
+                    if self.verbose:
+                        print('SAVING TRACES')
+                    this_layer_sim.save_traces()
                 this_layer_sim.gather_report_items_across_cores()
             elif (layer_params[0] in ['activation']):
                 op_matrix = self.single_layer_objects_list[layer_id-1].get_ofmap_operand_matrix()
