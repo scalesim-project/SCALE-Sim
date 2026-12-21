@@ -404,7 +404,6 @@ class systolic_compute_os:
                 # If the outputs are streamed out from the top edge instead, then this step is not
                 # needed.
                 this_fold_demand = np.flip(this_fold_demand, 0)
-                self.ofmap_writes += this_fold_demand.shape[0] + this_fold_demand.shape[1]
 
                 # Now add the prefix matrix
                 # These are the null demands to account for when the operands are streamed in

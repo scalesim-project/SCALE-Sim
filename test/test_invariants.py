@@ -49,34 +49,16 @@ TRACE_NAMES = [f"{operand}_{mem}_TRACE.csv"
 
 
 # ---- Known simulator bugs --------------------------------------------------------------
-# Bugs these rules found in the simulator. For the cases listed, that check is reported as
-# an expected failure (xfail) naming the bug; every other case must pass it. When a fix
-# lands, the check starts passing and the test fails with "known bug no longer reproduces":
-# remove the entry in the same change (and update the golden outputs it affects).
-OS_OFMAP_WRITES_COUNTED_TWICE = (
-    "Known simulator bug (issue #166, reported by hxyyy1): in the OS dataflow, "
-    "create_ofmap_demand_mat() in scalesim/compute/systolic_compute_os.py adds (array rows + "
-    "array cols) to ofmap_writes for every fold on top of the real count, so SRAM OFMAP Writes "
-    "and Avg OFMAP SRAM BW are too high. Cycle counts and traces are not affected.")
-FINAL_OFMAP_DRAIN_OVERLAPS = (
-    "Known simulator bug: empty_all_buffers() in scalesim/memory/write_buffer.py starts the "
-    "final OFMAP drain at the last SRAM write cycle instead of after the previous drain ends, "
-    "so two drains overlap: the OFMAP DRAM trace goes back in time, OFMAP DRAM writes can exceed "
-    "the bandwidth, and Total Cycles (incl. prefetch) ends too early. Total Cycles and Stall "
-    "Cycles are not affected.")
-KNOWN_BUGS = {
-    "ofmap_sram_trace_count": dict.fromkeys(
-        ["os-CALC-conv", "os-CALC-gemm", "os-USER-conv", "os-USER-gemm", "layout-os-USER-conv"],
-        OS_OFMAP_WRITES_COUNTED_TWICE),
-    "ofmap_dram_trace_order": dict.fromkeys(
-        ["ws-CALC-conv", "ws-CALC-gemm", "ws-USER-conv", "is-CALC-conv", "is-USER-conv",
-         "tpuv6e-ws-CALC-conv"],
-        FINAL_OFMAP_DRAIN_OVERLAPS),
-    "ofmap_dram_bandwidth": dict.fromkeys(
-        ["ws-USER-conv", "is-USER-conv"], FINAL_OFMAP_DRAIN_OVERLAPS),
-    "ofmap_dram_words_per_cycle": dict.fromkeys(
-        ["ws-USER-conv", "is-USER-conv"], FINAL_OFMAP_DRAIN_OVERLAPS),
-}
+# Bugs these rules find in the simulator can be listed here while a fix is pending:
+#     KNOWN_BUGS["<key passed to check()>"] = {"<case name>": "<what is wrong and where>"}
+# For the cases listed, that check is reported as an expected failure (xfail) naming the bug;
+# every other case must pass it. When a fix lands, the check starts passing and the test
+# fails with "known bug no longer reproduces": remove the entry in the same change.
+#
+# Fixed so far: the OS dataflow counting OFMAP SRAM writes twice (issue #166, reported by
+# hxyyy1) and the final OFMAP drain overlapping the previous one, which made the OFMAP DRAM
+# trace go back in time (issue #158, reported by chihyu-box).
+KNOWN_BUGS = {}
 
 
 def _ids(cases):
