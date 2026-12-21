@@ -85,6 +85,7 @@ def write_total_time_report(logpath, run_dir, dispatch_us_per_op=None, generatio
     out = os.path.join(run_dir, "TIME_REPORT.csv")
     sum_single = sum_tuned = 0.0
     n_gemm = 0
+    unmodeled = {}   # operator -> count, for operators that have no latency model
     with open(out, "w", newline="") as f:
         w = csv.writer(f)
         w.writerow(["OpID", "single_op_us", "tuned_us", "layer", "stablehlo"])
@@ -96,6 +97,9 @@ def write_total_time_report(logpath, run_dir, dispatch_us_per_op=None, generatio
             else:
                 t = r["time_us"]
                 layer = "N/A"
+                op_name = str(r["stablehlo"]).split(" ")[0]
+                if t is None and op_name not in ("constant", "return"):
+                    unmodeled[op_name] = unmodeled.get(op_name, 0) + 1
             tuned = tune(t, r["kind"])
             if t is not None:
                 sum_single += t
@@ -113,6 +117,11 @@ def write_total_time_report(logpath, run_dir, dispatch_us_per_op=None, generatio
         sum_tuned += c_forward
         w.writerow(["TOTAL", f"{sum_single:.6f}", f"{sum_tuned:.6f}",
                     f"C_forward={c_forward:.3f}(n_gemm={n_gemm})", ""])
+
+    if unmodeled:
+        listed = ", ".join(f"{name} x{count}" for name, count in sorted(unmodeled.items()))
+        print(f"Note: no latency model for {sum(unmodeled.values())} operator(s), which are "
+              f"counted as 0 us in TIME_REPORT.csv: {listed}")
 
     # remove redundant intermediates now folded into the unified report
     for p in tables:

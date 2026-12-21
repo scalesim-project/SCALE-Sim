@@ -1,0 +1,8 @@
+# Optional packages for the TPU latency part: StableHLO (.mlir) input and the per-operator
+# latency models (see scalesim/latency_model/ml_model/README.md and test/README.md).
+# Install with: pip install -r requirements-tpu.txt
+jax
+jaxlib
+# The operator latency models are scikit-learn pickles saved with this version; other
+# versions cannot load them.
+scikit-learn==1.7.2

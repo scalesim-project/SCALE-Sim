@@ -183,6 +183,9 @@ class NonComputeLatencyPredictor:
     Available models are stored as .pkl files in the model directory.
     """
     
+    # scikit-learn version the .pkl models were saved with (see ml_model/README.md)
+    MODELS_SKLEARN_VERSION = "1.7.2"
+
     # Mapping from StableHLO op names to model file names
     OP_NAME_TO_MODEL = {
         'stablehlo.add': 'add',
@@ -256,7 +259,8 @@ class NonComputeLatencyPredictor:
         if self.verbose:
             print(f"Loading latency prediction models from: {self.model_dir}")
         
-        for pkl_file in self.model_dir.glob("*.pkl"):
+        failed = []
+        for pkl_file in sorted(self.model_dir.glob("*.pkl")):
             op_name = pkl_file.stem  # e.g., "add" from "add.pkl"
             try:
                 with open(pkl_file, "rb") as f:
@@ -274,9 +278,19 @@ class NonComputeLatencyPredictor:
                     print(f"  Loaded model: {op_name}")
                     
             except Exception as e:
-                if self.verbose:
-                    print(f"  Warning: Failed to load {pkl_file}: {e}")
-        
+                failed.append((pkl_file.name, f"{type(e).__name__}: {e}"))
+
+        # A model that cannot be loaded must not be skipped quietly: its operators would
+        # be reported with no latency and the predicted total would be too low.
+        if failed:
+            raise RuntimeError(
+                f"{len(failed)} of {len(failed) + len(self.models)} operator latency models "
+                f"in {self.model_dir} could not be loaded (for example {failed[0][0]}: "
+                f"{failed[0][1]}). The models are scikit-learn pickles saved with "
+                f"scikit-learn {self.MODELS_SKLEARN_VERSION} and only load with that "
+                f"version. Install it with: pip install "
+                f"'scikit-learn=={self.MODELS_SKLEARN_VERSION}'")
+
         if self.verbose:
             print(f"Loaded {len(self.models)} latency prediction models")
     

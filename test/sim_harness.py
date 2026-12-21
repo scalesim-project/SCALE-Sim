@@ -16,6 +16,7 @@ import dataclasses
 import filecmp
 import io
 import math
+import os
 import re
 import shutil
 import traceback
@@ -488,3 +489,25 @@ def single_layer_case(case: SimCase, index: int, folder) -> SimCase:
         target.write_text(f"{header}\n{rows[index]}\n", encoding="utf-8")
         changes[field] = str(target)
     return dataclasses.replace(case, **changes)
+
+
+# --------------------------------------------------------------------------------------
+# Optional features
+# --------------------------------------------------------------------------------------
+
+def require_feature(feature: str, available: bool, how_to_get_it: str) -> None:
+    """Skip a test whose optional prerequisite is missing, unless CI requires the feature.
+
+    SCALESIM_REQUIRED_FEATURES is a comma-separated list (for example "tpu,accelergy"). For
+    the features listed there a missing prerequisite is a failure, so a CI job that is meant
+    to test a feature cannot pass by skipping it.
+    """
+    if available:
+        return
+    import pytest  # pylint: disable=import-outside-toplevel
+    required = [f.strip() for f in os.environ.get("SCALESIM_REQUIRED_FEATURES", "").split(",")]
+    message = f"the '{feature}' tests need {how_to_get_it}"
+    if feature in required:
+        pytest.fail(f"SCALESIM_REQUIRED_FEATURES lists '{feature}', but {message}", pytrace=False)
+    pytest.skip(message)
+

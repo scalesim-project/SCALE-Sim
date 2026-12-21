@@ -55,10 +55,12 @@ def closed_form_cycles(M, N, K, arr_h=128, arr_w=128):
     SCALE-Sim loads the filter (K x N) stationary -- K over the array rows
     (ceil(K/arr_h) folds), N over the array columns (ceil(N/arr_w) folds) -- and
     streams the M ifmap rows. Per fold the cost is the array fill/drain/traverse
-    plus the streamed rows, `2*arr_h + arr_w + M - 2`, and a single -1 end
-    convention applies once over the whole layer:
+    plus the streamed rows, `2*arr_h + arr_w + M - 2`:
 
-        cycles = (2*arr_h + arr_w + M - 2) * ceil(N/arr_w) * ceil(K/arr_h) - 1
+        cycles = (2*arr_h + arr_w + M - 2) * ceil(N/arr_w) * ceil(K/arr_h)
+
+    (Until SCALE-Sim 3.1 'Total Cycles' was the index of the last cycle, one less
+    than the number of cycles, and this formula carried a matching `- 1`.)
 
     Validated == SCALE-Sim 'Total Cycles' on 72/73 gpt2 GEMM layers (exact) and
     4096/4096 data_matmul rows. The streaming dim is ALWAYS M (it is the #ofmap
@@ -70,7 +72,7 @@ def closed_form_cycles(M, N, K, arr_h=128, arr_w=128):
     this omits -- by design they are meant to be captured by the roofline term in
     the linear time model, not by stall cycles here.
     """
-    return (2 * arr_h + arr_w + M - 2) * math.ceil(N / arr_w) * math.ceil(K / arr_h) - 1
+    return (2 * arr_h + arr_w + M - 2) * math.ceil(N / arr_w) * math.ceil(K / arr_h)
 
 
 def mem_cycles(M, N, K, bytes_per_cycle, dtype_bytes=2, sram_bytes=None,
@@ -132,6 +134,9 @@ def run_bypass(config_obj, topo_obj, top_path, gemm_mode=False, verbose=True,
     """
     arr_h, arr_w = config_obj.get_array_dims()
     dataflow = config_obj.get_dataflow()
+    if dataflow != 'ws':
+        print(f"WARNING: bypass mode models the weight-stationary dataflow only; the cycle "
+              f"counts below are not those of the configured '{dataflow}' dataflow.")
     time_model = config_obj.get_time_linear_model()
     n_layers = topo_obj.get_num_layers()
 
