@@ -18,7 +18,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixes
 
-- Fixed a crash in every simulation on NumPy 2.5 and later with the message "only 0-dimensional arrays can be converted to Python scalars" (#160, reported by @tradlad).
+- Fixed a crash in every simulation on NumPy 2.5 and later with the message "only 0-dimensional arrays can be converted to Python scalars" (#160, reported by @tradlad; fixes proposed by @athebolt in #161 and @austinkimchi in #162).
 - Fixed the read buffer's prefetch cursor, which could advance incorrectly and corrupt the fetch matrix (#111 reported by @xuanway, #82 reported by @Mo-guan and @ExcitingYi, fixed by @xoaryaa in #172).
 - The output-stationary dataflow no longer counts OFMAP SRAM writes twice (#166, reported by @hxyyy1). This fix changes only `SRAM OFMAP Writes` and `Avg OFMAP SRAM BW`.
 - The final OFMAP drain now waits for the previous drain to finish, so cycles in `OFMAP_DRAM_TRACE.csv` no longer go backwards (#158, reported by @chihyu-box). This changes `Total Cycles (incl. prefetch)` and the OFMAP DRAM columns. `Total Cycles` and `Stall Cycles` are unaffected by this fix.
@@ -30,6 +30,7 @@ All notable changes to this project will be documented in this file.
 - Each layer now uses its own row of the custom layout file. Previously every layer used the first row. Results change for layers whose row differs from the first.
 - Layout files now keep the last value of a row without a trailing comma, as in `layouts/conv_nets/alexnet.csv`. The `[layout]` section is optional, so `configs/eyeriss.cfg` loads again.
 - The Ramulator patch now builds with GCC 13.
+- Layer trace folders are now created with `os.makedirs`, so output paths that contain spaces work on Windows (fixed by @austinkimchi in #163).
 
 ### Testing and CI
 
