@@ -45,9 +45,9 @@ The general rules in `test_invariants.py`:
 - trace cycles never go back;
 - each layer gives the same results when simulated alone (with a custom layout: with its
   own row of the layout file);
-- the same input gives byte-identical output.
-- `Total Cycles` equals the cycle of the last OFMAP SRAM write plus one.
-- A layout row gives the same result with or without a comma at the end.
+- the same input gives byte-identical output;
+- `Total Cycles` equals the cycle of the last OFMAP SRAM write plus one;
+- a layout row gives the same result with or without a comma at the end.
 
 The simulator runs are listed in `sim_cases.py`:
 

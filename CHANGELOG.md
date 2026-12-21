@@ -6,7 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ## [Released]
 
-## [3.1.0] - \<release date>
+## [3.1.0] - 2026-12-21
 
 ### Features
 
