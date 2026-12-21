@@ -5,3 +5,6 @@ pytest-xdist>=3.5
 pytest-github-actions-annotate-failures>=0.2
 # Pinned so a new pylint release cannot change the score and fail CI by itself.
 pylint==4.2.1
+# Used only by the test that exports a freshly fitted operator latency model
+# (test/test_tpu_latency.py). Not pinned on purpose: the test must pass with the latest release.
+scikit-learn

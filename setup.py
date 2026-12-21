@@ -23,7 +23,7 @@ setup(
     packages=find_packages() + find_packages(where='multi-core'),
     package_dir={'krittika': 'multi-core/krittika'},
     # The TPU operator latency models are data files inside the package
-    package_data={'scalesim.latency_model': ['ml_model/*/*.pkl']},
+    package_data={'scalesim.latency_model': ['ml_model/*/*.npz']},
     include_package_data=False,                                 # The include_package_data argument controls whether non-code files are copied when your package is installed
     install_requires=["numpy","configparser","absl-py", "tqdm", "pandas", "setuptools", "matplotlib", "cython", "numba"],
     classifiers=[

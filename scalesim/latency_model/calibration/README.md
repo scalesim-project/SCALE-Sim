@@ -13,7 +13,7 @@ The model has 4 layers, calibrated in order. `<GEN>` = `TPUv6e` (or `TPUv5e`, ..
 [level 1] cycles -> per-op GEMM fusion latency    -> <GEN>_REGION_TABLE in tpu.py
 [level 2] batched-op reduction R(B,M,N)           -> <GEN> batch-reduction coeffs in tpu.py
 [whole]   a0*GEMM + a1*noncompute + C             -> COMPENSATION_BY_GEN[<GEN>] in latency_model/compensation.py
-[ops]     non-compute per-op models               -> scalesim/latency_model/ml_ml_model/<gen>/*.pkl
+[ops]     non-compute per-op models               -> scalesim/latency_model/ml_model/<gen>/*.npz
 ```
 
 ## 0. Prereqs (on the target TPU VM)
@@ -47,7 +47,7 @@ python3 gemm_calibration.py fit --data gemm_fusion_strat_<gen>.csv   # prints th
 - **Validate:** `Sum(GEMM) < whole-model device time` for every model/seq (step 4). If
   violated, the small-M slope is too high -> check the 2nd M bar.
 
-## 2. Non-compute per-op models  (-> `ml_model/<gen>/*.pkl`)
+## 2. Non-compute per-op models  (-> `ml_model/<gen>/*.npz`)
 All in `model/op_calibration.py` (`collect` / `train` / `reshape-median`).
 PURE device-span method: `collect` reads each op's real kernel time off the xprof
 device timeline = **sum of the inner spans nested in the `jit_*` wrapper, EXCLUDING the
@@ -63,7 +63,7 @@ PJRT_DEVICE=TPU python3 op_calibration.py collect --ops $OPS \
     --outdir datasets_pure_<gen>_fixed
     # defaults: n=1000 (60% LLM-anchored incl. vocab to 160k + 40% broad/general),
     #           iters=10 warmup=1 reps=1. Verify it prints "device=TPU <gen>".
-python3 op_calibration.py train --datadir datasets_pure_<gen>_fixed --outdir <gen>  # -> ml_model/<gen>/*.pkl
+python3 op_calibration.py train --datadir datasets_pure_<gen>_fixed --outdir <gen>  # -> ml_model/<gen>/*.npz
 # reshape is NOT shape-predictable (bimodal: metadata ~0 vs relayout ~1000s us) -> it
 # over-predicts ~37x at vocab sizes and dominates Sn. Replace it with a constant median:
 python3 op_calibration.py reshape-median --model-dir <gen> \
@@ -117,4 +117,4 @@ c_n:0, C0_forward:<C0>, C1_per_gemm:0.0}` in `latency_model/compensation.py`. Ba
 - The closed-form cycle count, the tile-fold region *structure* (`foldX>1`, 2nd M bar
   at `foldM>=6`), the batch-reduction *form* (`u+(1-u)/B`), the whole-model *form*
   (`a0*G+a1*N+C`, a0=1), and the `Sum(GEMM)<truth` guardrail. Only the **constants**
-  (region table A/B/BW, batch `p,c`, `a1,C`, per-op `.pkl`s) are per-generation.
+  (region table A/B/BW, batch `p,c`, `a1,C`, per-op `.npz`s) are per-generation.

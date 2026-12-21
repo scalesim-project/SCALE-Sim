@@ -5,9 +5,14 @@ Non-compute op latency-model calibration — one script, three stages:
   collect         pure device kernel latency per (op, shape) via xprof   (TPU)
                   -> <outdir>/<op>_dataset.csv
   train           fit one HistGradientBoostingRegressor per op           (CPU)
-                  -> model/<gen>/<op>.pkl
+                  -> model/<gen>/<op>.npz
   reshape-median  override the reshape model with a constant = median    (CPU)
                   (reshape isn't shape-predictable; see note in that stage)
+  export          convert older <op>.pkl models to <op>.npz              (CPU)
+
+Models are written as .npz files (NumPy arrays only; see ../op_model.py). SCALE-Sim
+evaluates them with NumPy, so scikit-learn is needed here, to fit the models, but not to
+use them, and a model keeps working whatever scikit-learn version is installed later.
 
 "Pure device" = the op's kernel span on the TPU:0 xprof timeline (sum of the inner op
 spans, EXCLUDING the outer `jit_*` wrapper = the per-launch floor). bf16. This replaces
@@ -17,11 +22,17 @@ Usage:
   PJRT_DEVICE=TPU python3 op_calibration.py collect --ops add multiply reduce ... --outdir datasets_<gen>
   python3 op_calibration.py train --datadir datasets_<gen> --outdir ../<gen>
   python3 op_calibration.py reshape-median --model-dir ../<gen> --dataset datasets_<gen>/reshape_dataset.csv
+  python3 op_calibration.py export --model-dir <dir with .pkl models>
 """
-import argparse, csv, glob, math, os, pickle
+import argparse, csv, glob, math, os, pickle, sys
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+try:
+    from scalesim.latency_model.op_model import OpLatencyModel
+except ImportError:      # run from a checkout without installing scalesim
+    sys.path.insert(0, os.path.abspath(os.path.join(HERE, "..", "..", "..")))
+    from scalesim.latency_model.op_model import OpLatencyModel
 FEATURES = ["d0", "d1", "d2", "size", "log2_size"]
 # dataset filename stem -> StableHLO op last-token (predictor auto-matches this)
 NAME = {"broadcast": "broadcast_in_dim"}
@@ -218,8 +229,7 @@ def cmd_train(args):
                   "train_csv": os.path.basename(csv_path)}
         except Exception as e:
             print(f"  {stem:14s} FAILED: {e}"); continue
-        with open(os.path.join(args.outdir, f"{op_name}.pkl"), "wb") as f:
-            pickle.dump({"model": m, "op_name": op_name, "metadata": md}, f)
+        save_model(m, op_name, md, args.outdir)
         rows.append((op_name, md["train_rows"] + md["val_rows"], md["val_mae"], md["val_mape"]))
         print(f"  {op_name:18s} rows={md['train_rows']+md['val_rows']:4d} "
               f"val_mae={md['val_mae']:.4f}us  val_mape={md['val_mape']*100:.2f}%")
@@ -243,12 +253,43 @@ def cmd_reshape_median(args):
                    float(r["size"]), np.log2(float(r["size"]))] for r in rows])
     dm = DummyRegressor(strategy="median").fit(X, lat)
     med = float(np.median(lat))
-    out = os.path.join(args.model_dir, "reshape.pkl")
-    pickle.dump({"model": dm, "op_name": "reshape",
-                 "metadata": {"strategy": "constant median", "median_us": med,
-                              "features": FEATURES, "train_rows": len(rows)}},
-                open(out, "wb"))
+    out = save_model(dm, "reshape", {"strategy": "constant median", "median_us": med,
+                                     "train_rows": len(rows)}, args.model_dir)
     print(f"reshape -> constant median {med:.2f}us  (n={len(rows)})  wrote {out}")
+
+
+# ====================================================================== export (CPU)
+def save_model(model, op_name, metadata, outdir):
+    """Write a fitted scikit-learn model as <outdir>/<op_name>.npz (NumPy arrays only)."""
+    import sklearn
+    metadata = {k: v for k, v in metadata.items() if k not in ("features", "op_name")}
+    metadata["fitted_with"] = f"scikit-learn {sklearn.__version__} {type(model).__name__}"
+    out = os.path.join(outdir, f"{op_name}.npz")
+    OpLatencyModel.from_sklearn(model, FEATURES, op_name, metadata).save(out)
+    return out
+
+
+def cmd_export(args):
+    """Convert <op>.pkl models (written by older versions of this script) to <op>.npz.
+    A pickle loads only with the scikit-learn version that wrote it, so run this once
+    with that version installed; the .npz files then work everywhere."""
+    paths = sorted(glob.glob(os.path.join(args.model_dir, "*.pkl")))
+    if not paths:
+        sys.exit(f"no .pkl models in {args.model_dir}")
+    for path in paths:
+        op_name = os.path.basename(path)[:-len(".pkl")]
+        try:
+            with open(path, "rb") as f:
+                data = pickle.load(f)
+        except Exception as e:
+            sys.exit(f"{path}: cannot be loaded ({type(e).__name__}: {e}). Install the "
+                     "scikit-learn version the model was saved with and run this again.")
+        model = data["model"] if isinstance(data, dict) else data
+        metadata = data.get("metadata", {}) if isinstance(data, dict) else {}
+        out = save_model(model, op_name, metadata, args.model_dir)
+        print(f"  {op_name:18s} -> {out}")
+        if args.remove_pkl:
+            os.remove(path)
 
 
 # ============================================================================== cli
@@ -277,6 +318,11 @@ def main():
     r.add_argument("--model-dir", required=True)
     r.add_argument("--dataset", required=True)
     r.set_defaults(func=cmd_reshape_median)
+
+    e = sub.add_parser("export", help="convert older .pkl models to .npz")
+    e.add_argument("--model-dir", required=True)
+    e.add_argument("--remove-pkl", action="store_true", help="delete each .pkl once converted")
+    e.set_defaults(func=cmd_export)
 
     args = p.parse_args()
     args.func(args)

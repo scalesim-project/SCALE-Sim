@@ -35,6 +35,6 @@ PJRT_DEVICE=TPU python3 op_calibration.py collect --ops $ALL_OPS --outdir "$OPS_
 python3 op_calibration.py train --datadir "$OPS_OUT" --outdir "$ROOT/scalesim/latency_model/ml_model/${GEN}"
 python3 op_calibration.py reshape-median --model-dir "$ROOT/scalesim/latency_model/ml_model/${GEN}" \
     --dataset "$OPS_OUT/reshape_dataset.csv"
-say "Phase 2 done ($(ls "$ROOT/scalesim/latency_model/ml_model/${GEN}"/*.pkl 2>/dev/null | wc -l) op models)"
+say "Phase 2 done ($(ls "$ROOT/scalesim/latency_model/ml_model/${GEN}"/*.npz 2>/dev/null | wc -l) op models)"
 
 say "=== DONE. Next: measure truth + fit_compensation_pure.py --gen $GEN (RUNBOOK step 4) ==="

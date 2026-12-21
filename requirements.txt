@@ -8,5 +8,5 @@ cython
 setuptools
 matplotlib
 
-# Optional: StableHLO (.mlir) input and the TPU operator latency models need jax, jaxlib
-# and scikit-learn 1.7.2. Install them with: pip install -r requirements-tpu.txt
+# Optional: reading StableHLO (.mlir) files needs jax and jaxlib.
+# Install them with: pip install -r requirements-tpu.txt

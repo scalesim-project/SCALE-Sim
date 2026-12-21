@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import os
 import sys
-import pickle
 import json
 from pathlib import Path
 from typing import List, Tuple, Optional, Dict, Any
@@ -177,14 +176,13 @@ class NonComputeLatencyPredictor:
     """
     Predicts latency for non-compute StableHLO operations using pre-trained models.
     
-    This class loads pre-trained sklearn models for elementwise operations
-    and predicts their execution latency based on input tensor shapes.
-    
-    Available models are stored as .pkl files in the model directory.
+    This class loads the pre-trained per-operator models and predicts each
+    operator's execution latency from its input tensor shape.
+
+    The models are stored as .npz files (NumPy arrays only, one per operator) in the
+    model directory and are evaluated with NumPy, so no scikit-learn is needed. See
+    scalesim/latency_model/op_model.py.
     """
-    
-    # scikit-learn version the .pkl models were saved with (see ml_model/README.md)
-    MODELS_SKLEARN_VERSION = "1.7.2"
 
     # Mapping from StableHLO op names to model file names
     OP_NAME_TO_MODEL = {
@@ -200,7 +198,7 @@ class NonComputeLatencyPredictor:
         Initialize the latency predictor.
 
         Args:
-            model_dir: Directory containing pre-trained model .pkl files.
+            model_dir: Directory containing pre-trained model .npz files.
                        If None, the directory is resolved from `generation`.
             generation: TPU generation (e.g. 'TPUv4', 'TPUv6e'); selects the
                         per-generation subdir under scalesim/latency_model/ml_model/ (tpuv4, tpuv6e,
@@ -251,49 +249,31 @@ class NonComputeLatencyPredictor:
 
     def _load_available_models(self) -> None:
         """Load all available models from the model directory."""
+        from scalesim.latency_model.op_model import load_models
+
         if not self.model_dir.exists():
             if self.verbose:
                 print(f"Warning: Model directory not found: {self.model_dir}")
             return
-        
+
         if self.verbose:
             print(f"Loading latency prediction models from: {self.model_dir}")
-        
-        failed = []
-        for pkl_file in sorted(self.model_dir.glob("*.pkl")):
-            op_name = pkl_file.stem  # e.g., "add" from "add.pkl"
-            try:
-                with open(pkl_file, "rb") as f:
-                    model_data = pickle.load(f)
-                
-                # Handle both raw model and dict format
-                if isinstance(model_data, dict) and "model" in model_data:
-                    self.models[op_name] = model_data["model"]
-                else:
-                    self.models[op_name] = model_data
-                
-                self.available_ops.append(op_name)
-                
-                if self.verbose:
-                    print(f"  Loaded model: {op_name}")
-                    
-            except Exception as e:
-                failed.append((pkl_file.name, f"{type(e).__name__}: {e}"))
 
-        # A model that cannot be loaded must not be skipped quietly: its operators would
-        # be reported with no latency and the predicted total would be too low.
-        if failed:
-            raise RuntimeError(
-                f"{len(failed)} of {len(failed) + len(self.models)} operator latency models "
-                f"in {self.model_dir} could not be loaded (for example {failed[0][0]}: "
-                f"{failed[0][1]}). The models are scikit-learn pickles saved with "
-                f"scikit-learn {self.MODELS_SKLEARN_VERSION} and only load with that "
-                f"version. Install it with: pip install "
-                f"'scikit-learn=={self.MODELS_SKLEARN_VERSION}'")
+        # Raises if a model file cannot be read: a model that is skipped quietly would
+        # leave its operators with no latency and make the predicted total too low.
+        self.models = load_models(self.model_dir)   # "add" from "add.npz"
+        self.available_ops = list(self.models)
 
         if self.verbose:
+            for op_name in self.available_ops:
+                print(f"  Loaded model: {op_name}")
             print(f"Loaded {len(self.models)} latency prediction models")
-    
+
+    @staticmethod
+    def _predict(model, features: pd.DataFrame) -> np.ndarray:
+        """Evaluate a model on a feature dataframe (columns picked by name)."""
+        return model.predict(features[model.features].to_numpy(dtype=np.float64))
+
     def _make_features(self, shapes: List[Tuple[int, int, int]]) -> pd.DataFrame:
         """
         Create feature dataframe for model prediction.
@@ -330,7 +310,17 @@ class NonComputeLatencyPredictor:
         
         # Use the first input's shape
         shape, _ = op.input_types[0]
-        
+        return self.shape_to_3d(shape)
+
+    @staticmethod
+    def shape_to_3d(shape) -> Tuple[int, int, int]:
+        """
+        Turn a tensor shape of any rank into the (d0, d1, d2) the models take:
+        shorter shapes are padded with 1s, trailing dimensions beyond the third are
+        multiplied into d2.
+        """
+        shape = tuple(int(d) for d in shape)
+
         # Pad to 3D
         if len(shape) == 0:
             return (1, 1, 1)
@@ -370,6 +360,26 @@ class NonComputeLatencyPredictor:
         
         return None
     
+    def predict_shape_latency(self, op_name: str, shape) -> Optional[float]:
+        """
+        Predict the latency of one operator from the shape of its first input.
+
+        Args:
+            op_name: operator name, with or without the "stablehlo." prefix
+                     (e.g. "stablehlo.maximum" or "maximum")
+            shape: shape of the operator's first input tensor
+
+        Returns:
+            Predicted latency in microseconds, or None if there is no model for it
+        """
+        model = self._get_model_for_op(op_name)
+        if model is None:
+            model = self.models.get(op_name)
+        if model is None:
+            return None
+        features = self._make_features([self.shape_to_3d(shape)])
+        return float(self._predict(model, features)[0])
+
     def predict_op_latency(self, op: 'OpInfo') -> Optional[float]:
         """
         Predict latency for a single operation.
@@ -387,7 +397,7 @@ class NonComputeLatencyPredictor:
         shape = self._opinfo_to_shape(op)
         features = self._make_features([shape])
         
-        prediction = model.predict(features)[0]
+        prediction = self._predict(model, features)[0]
         return float(prediction)
     
     def predict_batch(self, ops: List['OpInfo']) -> List[Dict[str, Any]]:
@@ -417,7 +427,7 @@ class NonComputeLatencyPredictor:
             
             if model is not None:
                 features = self._make_features([shape])
-                result["predicted_latency"] = float(model.predict(features)[0])
+                result["predicted_latency"] = float(self._predict(model, features)[0])
             
             results.append(result)
         
@@ -1054,7 +1064,7 @@ class StableHLOConverter:
         
         Args:
             output_path: Path to save predictions (optional). If None, no file is written.
-            model_dir: Directory containing model .pkl files. If None, uses default.
+            model_dir: Directory containing model .npz files. If None, uses default.
             format: Output format ("csv" or "json")
             
         Returns:

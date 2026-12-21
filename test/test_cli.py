@@ -88,7 +88,7 @@ def test_script_runs_in_a_checkout_that_is_not_installed(tmp_path):
     """
     checkout = tmp_path / "checkout"
     shutil.copytree(harness.REPO_ROOT / "scalesim", checkout / "scalesim",
-                    ignore=shutil.ignore_patterns("__pycache__", "*.pkl", "calibration"))
+                    ignore=shutil.ignore_patterns("__pycache__", "*.npz", "calibration"))
     script = checkout / "scalesim" / "scale.py"
     command = [sys.executable, "-c", UNINSTALLED_LAUNCHER, str(harness.REPO_ROOT), str(script),
                "-c", str(write_config(tmp_path)),
