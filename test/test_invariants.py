@@ -32,7 +32,10 @@ EXPECTED_COLUMNS = {
         f"{mem} {operand} {what}"
         for mem in ("SRAM", "DRAM")
         for operand, access in (("IFMAP", "Reads"), ("Filter", "Reads"), ("OFMAP", "Writes"))
-        for what in ("Start Cycle", "Stop Cycle", access)],
+        for what in ("Start Cycle", "Stop Cycle", access)] + [
+            # PE register action counts, used by the Accelergy flow
+            f"{operand} {action} Count"
+            for operand in ("IFMAP", "Filter", "OFMAP") for action in ("Write", "Read")],
     "TIME_REPORT.csv": ["LayerID", "Time (us)"],
     "SPARSE_REPORT.csv": [
         "LayerID", "Sparsity Representation", "Original Filter Storage",
@@ -67,7 +70,7 @@ KNOWN_BUGS = {
         OS_OFMAP_WRITES_COUNTED_TWICE),
     "ofmap_dram_trace_order": dict.fromkeys(
         ["ws-CALC-conv", "ws-CALC-gemm", "ws-USER-conv", "is-CALC-conv", "is-USER-conv",
-         "tpuv5e-ws-CALC-conv"],
+         "tpuv6e-ws-CALC-conv"],
         FINAL_OFMAP_DRAIN_OVERLAPS),
     "ofmap_dram_bandwidth": dict.fromkeys(
         ["ws-USER-conv", "is-USER-conv"], FINAL_OFMAP_DRAIN_OVERLAPS),

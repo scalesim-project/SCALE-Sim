@@ -60,8 +60,8 @@ FEATURE_CASES = [
                    ("architecture_presets", "FilterSramSzkB", "16")),
     ),
     # TPU time model: TIME_REPORT in microseconds instead of cycles.
-    _variant("ws", "CALC", "conv", name="tpuv5e-ws-CALC-conv",
-             extra=(("run_presets", "TimeLinearModel", "TPUv5e"),)),
+    _variant("ws", "CALC", "conv", name="tpuv6e-ws-CALC-conv",
+             extra=(("run_presets", "TimeLinearModel", "TPUv6e"),)),
 ]
 
 INVARIANT_CASES = MATRIX_CASES + FEATURE_CASES

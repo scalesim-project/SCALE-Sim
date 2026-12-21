@@ -103,8 +103,11 @@ class simulator:
 
             single_layer_obj.run()
 
-            # Generate REPEAT_CYCLE.csv for Accelergy energy estimation
-            single_layer_obj.run_energy_model(self.top_path)
+            # Generate REPEAT_CYCLE.csv for Accelergy energy estimation. The analysis walks
+            # every trace row and takes several times as long as the simulation itself, so it
+            # runs only for configs that set the Accelergy parameters (README_accelergy.md).
+            if self.conf.accelergy_params_set:
+                single_layer_obj.run_energy_model(self.top_path)
 
             if self.verbose:
                 comp_items = single_layer_obj.get_compute_report_items()

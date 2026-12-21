@@ -24,18 +24,20 @@ class energymodel:
         self.DRAMrow_size = 0
 
 
-    def convert_to_accelergy_params(self, layer_id, memory_system, top_path):
+    def convert_to_accelergy_params(self, layer_id, memory_system, top_path,
+                                    sram_bank_size=SRAM_bank_size, sram_row_size=SRAM_row_size,
+                                    dram_bank_size=DRAM_bank_size, dram_row_size=DRAM_row_size):
 
-        self.SRAM_bank_size  = SRAM_bank_size
-        self.SRAM_row_size = SRAM_row_size
-        self.DRAM_bank_size  = DRAM_bank_size
-        self.DRAM_row_size = DRAM_row_size
+        self.SRAM_bank_size  = sram_bank_size
+        self.SRAM_row_size = sram_row_size
+        self.DRAM_bank_size  = dram_bank_size
+        self.DRAM_row_size = dram_row_size
 
         self.ifmap_sram_repeat = self.sram_repeat_check(bank_size=self.SRAM_bank_size, memory = memory_system.ifmap_trace_matrix, row_size=self.SRAM_row_size)
         self.ifmap_dram_repeat = self.dram_repeat_check(bank_size=self.DRAM_bank_size, memory = memory_system.ifmap_buf, row_size=self.DRAM_row_size)
         self.filter_sram_repeat = self.sram_repeat_check(bank_size=self.SRAM_bank_size, memory = memory_system.filter_trace_matrix, row_size=self.SRAM_row_size)
         self.filter_dram_repeat = self.dram_repeat_check(bank_size=self.DRAM_bank_size, memory = memory_system.filter_buf, row_size=self.DRAM_row_size)
-        self.ofmap_sram_repeat = self.sram_repeat_check(bank_size=self.SRAM_bank_size, memory = memory_system.ifmap_trace_matrix, row_size=self.SRAM_row_size)
+        self.ofmap_sram_repeat = self.sram_repeat_check(bank_size=self.SRAM_bank_size, memory = memory_system.ofmap_trace_matrix, row_size=self.SRAM_row_size)
         self.ofmap_dram_repeat = self.dram_repeat_check(bank_size=self.DRAM_bank_size, memory = memory_system.ofmap_buf, row_size=self.DRAM_row_size)
         
         self.generate_report(top_path, layer_id)
@@ -48,7 +50,7 @@ class energymodel:
             repeat_report = open(repeat_report_name, 'w')
             header = 'layer_num,'
             header += 'ifmap_sram_repeat,filter_sram_repeat,ofmap_sram_repeat,'
-            header += 'ifmap_dram_repeat,filter_dram_repeat,ofmap_dram_repeatn,\n'
+            header += 'ifmap_dram_repeat,filter_dram_repeat,ofmap_dram_repeat,\n'
             repeat_report.write(header)
         
         else:

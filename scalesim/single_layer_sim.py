@@ -317,7 +317,11 @@ class single_layer_sim:
 
     # Run the Accelergy energy model to generate REPEAT_CYCLE.csv
     def run_energy_model(self, top_path):
-        self.energy.convert_to_accelergy_params(self.layer_id, self.memory_system, top_path)
+        self.energy.convert_to_accelergy_params(self.layer_id, self.memory_system, top_path,
+                                                sram_bank_size=self.config.sram_bank_size,
+                                                sram_row_size=self.config.sram_row_size,
+                                                dram_bank_size=self.config.dram_bank_size,
+                                                dram_row_size=self.config.dram_row_size)
 
     # This will write the traces
     def save_traces(self, top_path):

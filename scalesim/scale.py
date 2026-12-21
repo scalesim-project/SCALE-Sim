@@ -7,8 +7,14 @@ Now supports StableHLO MLIR files as input with non-compute operation latency pr
 
 import argparse
 import os
+import sys
 
-from scalesim.scale_sim import scalesim
+# Allow "python3 scalesim/scale.py" in a checkout that is not installed: run as a script,
+# Python puts the scalesim/ folder on the import path instead of the repository root.
+if __package__ in (None, ""):
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from scalesim.scale_sim import scalesim  # pylint: disable=wrong-import-position
 
 # Import StableHLO converter if available
 try:
@@ -21,7 +27,8 @@ except ImportError:
         return topology_file, inp_type, False
 
 
-if __name__ == '__main__':
+def main(argv=None):
+    """Run SCALE-Sim from the command line (argv defaults to sys.argv[1:])."""
     parser = argparse.ArgumentParser(
         description="SCALE-Sim: Systolic CNN Accelerator Simulator\n"
                     "Supports StableHLO MLIR files as input.",
@@ -65,7 +72,7 @@ Examples:
                              "COMPUTE_REPORT.csv + TIME_REPORT.csv, no traces)"
                         )
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     topology = args.t
     layout = args.l
     config = args.c
@@ -97,7 +104,7 @@ Examples:
         save_space = True
    
 
-    s = scalesim(save_disk_space=False,
+    s = scalesim(save_disk_space=save_space,
                  verbose=True,
                  config=config,
                  topology=topology,
@@ -117,3 +124,9 @@ Examples:
             print(f"Unified time report: {os.path.join(run_dir, 'TIME_REPORT.csv')}")
     except Exception as e:
         print(f"Warning: could not write unified time report: {e}")
+
+    return s
+
+
+if __name__ == '__main__':
+    main()

@@ -62,6 +62,14 @@ class scale_config:
         
         # Time linear model parameter
         self.time_linear_model = 'None'
+
+        # Accelergy action-count parameters (see README_accelergy.md). Only configs written
+        # for the Accelergy flow set them; REPEAT_CYCLE.csv is produced only for those.
+        self.accelergy_params_set = False
+        self.sram_row_size = 5
+        self.sram_bank_size = 2
+        self.dram_row_size = 5
+        self.dram_bank_size = 2
     #
     def read_conf_file(self, conf_file_in):
         """
@@ -121,6 +129,14 @@ class scale_config:
             self.req_buf_sz_rd = int(config.get(section, 'ReadRequestBuffer')) // div_factor
         if config.has_option(section, 'WriteRequestBuffer'):
             self.req_buf_sz_wr = int(config.get(section, 'WriteRequestBuffer')) // div_factor
+
+        # Accelergy action-count parameters (optional)
+        accelergy_params = {'SRAM_row_size': 'sram_row_size', 'SRAM_bank_size': 'sram_bank_size',
+                            'DRAM_row_size': 'dram_row_size', 'DRAM_bank_size': 'dram_bank_size'}
+        for key, attribute in accelergy_params.items():
+            if config.has_option(section, key):
+                setattr(self, attribute, int(config.get(section, key)))
+                self.accelergy_params_set = True
 
         layout_section = 'layout'
         self.using_ifmap_custom_layout = config.getboolean(layout_section, 'IfmapCustomLayout')

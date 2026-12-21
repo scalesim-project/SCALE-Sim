@@ -4,6 +4,7 @@ and reports.
 """
 
 import os
+import sys
 from scalesim.scale_config import scale_config
 from scalesim.topology_utils import topologies
 from scalesim.layout_utils import layouts
@@ -71,29 +72,34 @@ class scalesim:
                 print("ERROR: scalesim.scale.py: Topology file not found")
                 print("Input file:" + topology_filename)
                 print('Exiting')
-                exit()
+                sys.exit(1)
             else:
                 self.topology_file = topology_filename
-
-        if not layout_filename == '':
-            if not os.path.exists(layout_filename):
-                print("ERROR: scalesim.scale.py: Layout file not found")
-                print("Input file:" + layout_filename)
-                print('Exiting')
-                exit()
-            else:
-                self.layout_file = layout_filename
 
         if not os.path.exists(config_filename):
             print("ERROR: scalesim.scale.py: Config file not found")
             print("Input file:" + config_filename)
             print('Exiting')
-            exit()
+            sys.exit(1)
         else:
             self.config_file = config_filename
 
         # Parse config first
         self.config.read_conf_file(self.config_file)
+
+        # The layout file is only used with a custom layout. Without one, a missing file (for
+        # example the command line's default, when not running from the repository root) is
+        # not an error.
+        custom_layout = self.config.using_ifmap_custom_layout or \
+                        self.config.using_filter_custom_layout
+        if not layout_filename == '':
+            if os.path.exists(layout_filename):
+                self.layout_file = layout_filename
+            elif custom_layout:
+                print("ERROR: scalesim.scale.py: Layout file not found")
+                print("Input file:" + layout_filename)
+                print('Exiting')
+                sys.exit(1)
 
         # Take the CLI topology over the one in config
         # If topology is not passed from CLI take the one from config
@@ -109,11 +115,13 @@ class scalesim:
 
         # Parse the topology
         self.topo.load_arrays(topofile=self.topology_file, mnk_inputs=self.read_gemm_inputs)
-        self.layout.load_arrays(layoutfile=self.layout_file, mnk_inputs=self.read_gemm_inputs)
+        if self.layout_file != '' and os.path.exists(self.layout_file):
+            self.layout.load_arrays(layoutfile=self.layout_file,
+                                    mnk_inputs=self.read_gemm_inputs)
 
         # With a custom layout, layer i of the topology uses row i of the layout file
-        if self.config.using_ifmap_custom_layout or self.config.using_filter_custom_layout:
-            num_layout_rows = self.layout.get_num_layers()
+        if custom_layout:
+            num_layout_rows = len(self.layout.layout_arrays)
             num_layers = self.topo.get_num_layers()
             if num_layout_rows < num_layers:
                 raise ValueError(
