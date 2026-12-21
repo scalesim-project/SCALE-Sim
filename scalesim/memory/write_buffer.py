@@ -253,7 +253,10 @@ class write_buffer:
         for elem in requests_arr_np[-1,:]:
             if elem == -1:
                 data_sz_to_drain -= 1
-        self.num_access += data_sz_to_drain
+        # The words written to DRAM are the entries that hold an address. A line that an
+        # earlier drain closed before it was full has empty (-1) entries as well, and those
+        # were counted as writes when the line was not the last one of its drain.
+        self.num_access += int(np.count_nonzero(requests_arr_np != -1))
 
         cycles_arr = [x+empty_start_cycle for x in range(num_lines)]
         cycles_arr_np = np.asarray(cycles_arr).reshape((num_lines, 1))

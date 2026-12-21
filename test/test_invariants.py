@@ -341,6 +341,29 @@ def test_sram_traces_match_reported_accesses(case, result):
 
 
 @pytest.mark.parametrize("case", INVARIANT_CASES, ids=_ids(INVARIANT_CASES))
+def test_every_ofmap_word_goes_to_dram_once(case, result):  # pylint: disable=unused-argument
+    """The OFMAP words written to SRAM are the words written to DRAM, and are counted so.
+
+    DRAM OFMAP Writes used to be a few words too high: the empty entries of a DRAM trace
+    line that was closed before it was full were counted as writes.
+    """
+    problems = []
+    detail = result.records("DETAILED_ACCESS_REPORT.csv")
+    for folder, row in zip(result.layer_dirs(), detail):
+        sram = harness.load_trace(folder / "OFMAP_SRAM_TRACE.csv")
+        dram = harness.load_trace(folder / "OFMAP_DRAM_TRACE.csv")
+        sram_words = np.sort(sram[:, 1:][sram[:, 1:] != -1])
+        dram_words = np.sort(dram[:, 1:][dram[:, 1:] != -1])
+        if not np.array_equal(sram_words, dram_words):
+            problems.append(f"{folder.name}: {sram_words.size:,} words written to SRAM, "
+                            f"{dram_words.size:,} to DRAM, or not the same addresses")
+        if row["DRAM OFMAP Writes"] != dram_words.size:
+            problems.append(f"{folder.name}: the DRAM trace has {dram_words.size:,} words, but "
+                            f"DRAM OFMAP Writes is {row['DRAM OFMAP Writes']:,}")
+    check(problems, "OFMAP DRAM writes disagree with the OFMAP SRAM writes")
+
+
+@pytest.mark.parametrize("case", INVARIANT_CASES, ids=_ids(INVARIANT_CASES))
 def test_total_cycles_include_the_last_cycle(case, result):  # pylint: disable=unused-argument
     """Cycles are numbered from 0, so Total Cycles is the last OFMAP SRAM cycle plus one."""
     problems = []
