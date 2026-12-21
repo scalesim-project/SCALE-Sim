@@ -82,14 +82,16 @@ class read_port:
             out_cycles_arr = incoming_cycles_arr + self.latency
             return out_cycles_arr
 
-        updated_req_timestamp = incoming_cycles_arr[0]
+        # One request cycle per row; accept both an (N, 1) and an (N,) array
+        request_cycles = np.asarray(incoming_cycles_arr, dtype=float).reshape(-1)
+        updated_req_timestamp = request_cycles[0]
         out_cycles_arr = np.zeros(incoming_requests_arr_np.shape[0])
-        for i in range(len(incoming_cycles_arr)):
-            out_cycles_arr[i] = incoming_cycles_arr[i] + self.stall_cycles + self.find_latency()
+        for i in range(len(request_cycles)):
+            out_cycles_arr[i] = request_cycles[i] + self.stall_cycles + self.find_latency()
             #print(str(incoming_cycles_arr[i]) + ' ' + str(out_cycles_arr[i]) + ' ' +str(self.stall_cycles))
             self.request_array.append(out_cycles_arr[i])
             if len(self.request_array) == self.request_queue_size:
-                updated_req_timestamp = incoming_cycles_arr[i] + self.stall_cycles
+                updated_req_timestamp = request_cycles[i] + self.stall_cycles
                 self.request_array.sort()
                 if self.request_array[0] >= updated_req_timestamp:
                     self.stall_cycles += self.request_array[0] - updated_req_timestamp
