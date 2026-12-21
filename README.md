@@ -105,6 +105,31 @@ The tool however expects the inputs to be in the convolution format by default. 
 
 ```$ python3 <scale sim repo root>/scalesim/scale.py -c <path_to_config_file> -t <path_to_mnk_topology_file> -i gemm```
 
+### Creating a topology file from a PyTorch model
+
+Only the conversion needs PyTorch. Install `torch` and `torchvision` with `pip3 install -r requirements-torch.txt`. You can then create a topology file for ResNet-18 and run it in SCALE-Sim.
+
+```bash
+python3 -m scalesim.torch_to_topo -m resnet18 -p topologies/custom
+python3 -m scalesim.scale -t topologies/custom/resnet18.csv -c configs/scale.cfg
+```
+
+The first command writes 21 layers without downloading weights. For your own model, use `-m package.module:name`, where `name` is a `torch.nn.Module` or a class or function that returns one when called without arguments. You can also pass the model directly from Python.
+
+```python
+from scalesim.torch_to_topo import write_topology
+write_topology(model, "my_model.csv", input_size=(3, 224, 224))
+```
+
+The converter writes `Conv1d`, `Conv2d` and `Linear` layers in the order they run. Since SCALE-Sim convolutions have no padding, the IFMAP dimensions include the padding the layer reads so that output sizes and MAC counts match PyTorch.
+
+- Only `torch.nn` modules are visible to the converter. It skips function calls such as `torch.nn.functional.conv2d` and `torch.matmul`.
+- The converter lists transposed convolutions, 3-D convolutions, recurrent layers and attention because the topology format cannot represent them.
+- The format has one stride. If a layer needs different strides in the two directions, conversion stops with an error naming the layer.
+- For dilated convolutions, the MAC count is correct but the area read is not modeled.
+
+See [scalesim/torch_to_topo.py](scalesim/torch_to_topo.py) for details. For models with other operations, see [StableHLO (`.mlir`) input](topologies/stablehlo/README.md).
+
 ### Output
 
 Here is an example output dumped to stdout when running Yolo Tiny (whose configuration is in yolo_tiny.csv):

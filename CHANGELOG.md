@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Features
+
+- You can now create topology files from PyTorch models with `python3 -m scalesim.torch_to_topo` (#64, requested by @farabimahmud). The converter builds on #131 by @Suyash20012000. PyTorch is optional (see [requirements-torch.txt](requirements-torch.txt)).
+
 ## [Released]
 
 ## [3.1.0] - 2026-12-21
