@@ -11,26 +11,41 @@ pip install -e . -r requirements-dev.txt
 pytest -n auto --dist loadgroup
 ```
 
-That takes about 15 seconds on 4 cores. Plain `pytest` also works (one process, about
-40 seconds). To run part of the suite: `pytest test/test_invariants.py`, or select by
-name with `-k`, e.g. `pytest -k user_ws_gemm`.
+That takes about 15 seconds on 4 cores. Plain `pytest` also works (one process, about 40
+seconds). To run part of the suite: `pytest test/test_invariants.py`, or select by name
+with `-k`, e.g. `pytest -k user_ws_gemm`.
 
 ## What is tested
 
 | File | What it checks |
 | --- | --- |
-| `test_invariants.py` | General rules every run must satisfy, whatever the numbers: every report exists with the documented columns and one row per layer; 0 ≤ stall cycles ≤ total cycles ≤ total cycles including prefetch; utilization × cycles × PEs equals the workload's MAC count; percentages are in (0, 100]; CALC mode has no stalls; USER mode stays within the configured DRAM bandwidth; the reports agree with each other; SRAM traces agree with the access counts; trace cycles never go back; and the same input gives byte-identical output. |
+| `test_invariants.py` | General rules every run must satisfy, whatever the numbers (listed below). |
 | `test_golden.py` | Every report and trace of the golden cases, compared value by value with the files stored in their golden folders. |
 | `test_cli.py` | `python -m scalesim.scale` runs and writes its reports. |
 | `test_harness.py` | The comparison code itself: it must fail when outputs differ or are missing. |
 | `test_read_buffer_stall_accounting.py` | Unit test for the read buffer's stall accounting. |
+
+The general rules in `test_invariants.py`:
+
+- every report exists with the documented columns and one row per layer;
+- 0 ≤ stall cycles ≤ total cycles ≤ total cycles including prefetch;
+- utilization × cycles × PEs equals the workload's MAC count;
+- percentages are in (0, 100];
+- CALC mode has no stalls;
+- in USER mode, no operand moves more than `Bandwidth` words per cycle to or from DRAM;
+- without a custom layout, the `[layout]` SRAM bank settings change nothing;
+- the reports agree with each other, and SRAM traces agree with the access counts;
+- trace cycles never go back;
+- each layer gives the same results when simulated alone (with a custom layout: with its
+  own row of the layout file);
+- the same input gives byte-identical output.
 
 The simulator runs are listed in `sim_cases.py`:
 
 - **Invariant cases** use tiny workloads from `test/data/` on an 8×4 array, so they cover
   partial folds and SRAM refills in a fraction of a second each. They include every
   dataflow (WS, IS, OS) × bandwidth mode (CALC, USER) × workload (conv, GEMM), plus
-  sparsity, a custom memory layout and a TPU time model.
+  sparsity, custom ifmap and filter layouts that differ per layer, and a TPU time model.
 - **Golden cases** are the five long-standing CI cases (CALC/WS conv, USER WS/IS/OS GEMM,
   sparsity). Each golden folder holds its inputs (`config.cfg`, `topology.csv`) next to
   the expected outputs (`*_REPORT.csv` and `layer0/*_TRACE.csv`), so you can rerun or
@@ -64,9 +79,8 @@ layer0/IFMAP_SRAM_TRACE.csv differs from the golden copy in test/general/golden_
 A broken rule names the layer and the numbers that break it:
 
 ```
-Reported utilization does not match the workload's MAC count:
-  layer 0 (conv_a): the report implies 261,750.7 MACs, the topology has 77,760
-  layer 1 (conv_b): the report implies 12,906.4 MACs, the topology has 9,072
+DRAM reads exceed the configured Bandwidth:
+  layer0/IFMAP_DRAM_TRACE.csv: 16 words in cycle -32, but Bandwidth is 4 (2,432 cycles over the limit)
 ```
 
 A simulator crash fails every check of that case with the traceback and the last lines
@@ -86,16 +100,40 @@ copies each failing case into `sim-outputs/<case>/`: the config it ran with
 (`config.cfg`) and its outputs (`outputs/<case>/`), ready to compare with the golden
 folder.
 
-## When a change is meant to change the output
+## Golden files belong to the maintainers
+
+The golden folders (`test/**/golden_trace*/`) are the reference every change is judged
+against, so a pull request does not change them, and does not use `--update-golden` to
+make a failing check pass. CI enforces this: the **Golden files** check fails for any pull
+request from a fork that touches a golden folder.
+
+If your change is meant to change the simulator's output, leave the golden files alone
+and explain in the pull request why the output changes. The failing golden checks show
+the maintainers exactly what changed; they review it and update the golden files
+themselves.
+
+## For maintainers
+
+**Accepting an output change.** Work on a branch inside this repository, not a fork (for
+an outside contribution, push the contributor's commits to such a branch first). Then run
 
 ```
 pytest test/test_golden.py --update-golden
 ```
 
-rewrites only the golden files whose values changed and lists them at the end. Review
-them with `git diff --stat`, commit them together with your change, and explain in the
-pull request why the output changed. GitHub rejects files over 100 MB; the largest golden
-file today is 68 MB.
+It rewrites only the golden files whose values changed and lists them at the end. Review
+them with `git diff --stat`, commit them with the reason for the change, and open the pull
+request from that branch. The **Golden files** check passes for branches in this
+repository and adds a notice listing the changed files for the reviewer. GitHub rejects
+files over 100 MB; the largest golden file today is 68 MB.
+
+**Re-testing open pull requests when the tests change.** CI tests a pull request merged
+with `main` as `main` was when the run started. When tests or golden files on `main`
+change, the earlier results of open pull requests are out of date: update each one with
+`main` (the **Update branch** button on the pull request) so CI runs again against the
+new tests. To enforce this, make **CI result** a required status check on `main` with
+**Require branches to be up to date before merging** turned on; a pull request then
+cannot be merged until it has passed against the latest `main`.
 
 ## Known simulator bugs
 
@@ -104,10 +142,20 @@ cases they affect. Those checks are reported as expected failures (`xfailed`), w
 bug's description. When a fix lands, the affected checks pass and the test fails with
 "known bug no longer reproduces": remove the entry in the same pull request.
 
+Currently listed:
+
+- The OS dataflow counts each fold's OFMAP SRAM writes twice (issue #166, reported by
+  hxyyy1). Only `SRAM OFMAP Writes` and `Avg OFMAP SRAM BW` are affected.
+- The final OFMAP drain can start before the previous drain ends. The OFMAP DRAM trace
+  then goes back in time, DRAM writes can exceed `Bandwidth`, and
+  `Total Cycles (incl. prefetch)` ends too early. `Total Cycles` and `Stall Cycles` are
+  not affected.
+
 ## Adding a case
 
 Add a `SimCase` to `sim_cases.py`:
 
 - to `INVARIANT_CASES` to run every rule on it, or
-- to `GOLDEN_CASES`, with a new folder holding its `config.cfg` and `topology.csv`, then
-  create the expected outputs with `pytest test/test_golden.py -k <case> --update-golden`.
+- (maintainers) to `GOLDEN_CASES`, with a new folder named `golden_trace_<something>`
+  holding its `config.cfg` and `topology.csv`; create the expected outputs with
+  `pytest test/test_golden.py -k <case> --update-golden`.

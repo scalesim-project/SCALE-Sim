@@ -5,9 +5,12 @@ shell-script tests passed when the simulator crashed, because they diffed files 
 were never written.)
 """
 
+import re
+
 import pytest
 
 import sim_harness as harness
+from sim_cases import GOLDEN_CASES
 from sim_harness import SimCase
 
 COMPUTE_HEADER = ("LayerID, Total Cycles (incl. prefetch), Total Cycles, Stall Cycles, "
@@ -172,3 +175,15 @@ def test_topology_layers_and_macs(tmp_path, monkeypatch):
     write(tmp_path / "gemm.csv", "Layer Name, M, N, K,\ng1, 40, 12, 36,\n")
     assert harness.topology_layers(SimCase("t", "unused.cfg", "gemm.csv", gemm=True))[0].macs \
         == 40 * 12 * 36
+
+
+# ---- Golden folders and the CI guard ------------------------------------------------------
+
+def test_every_golden_folder_is_protected_by_ci():
+    """CI stops pull requests from forks changing test/**/golden_trace*/ (the Golden files
+    job in .github/workflows/ci.yml). Every golden folder must match that pattern."""
+    workflow = (harness.REPO_ROOT / ".github/workflows/ci.yml").read_text()
+    assert "':(glob)test/**/golden_trace*/**'" in workflow
+    unprotected = [case.golden_dir for case in GOLDEN_CASES
+                   if not re.fullmatch(r"test/(?:[^/]+/)*golden_trace[^/]*", case.golden_dir)]
+    assert not unprotected, f"golden folders the CI guard does not cover: {unprotected}"

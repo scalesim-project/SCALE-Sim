@@ -21,7 +21,8 @@ All notable changes to this project will be documented in this file.
   differs. The old scripts reported success even when the simulator crashed.
 - New general correctness checks on every dataflow, bandwidth mode and workload type,
   plus sparsity, custom layout and the TPU time model.
-- Golden outputs are compared value by value; `pytest --update-golden` updates them.
+- Golden outputs are compared value by value. They are maintained by the maintainers: CI
+  rejects pull requests from forks that change them.
 
 ## [Released]
 

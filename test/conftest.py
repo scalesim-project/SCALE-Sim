@@ -3,7 +3,7 @@ Shared pytest setup for the SCALE-Sim test suite (see test/README.md).
 
 - Each simulator case runs once per test session and its result is shared by every
   check that uses it (with pytest-xdist, all checks of a case run on the same worker).
-- --update-golden rewrites golden files that differ from the new output.
+- --update-golden (for maintainers) rewrites golden files that differ from the new output.
 - --keep-outputs DIR copies the outputs of every case with a failing check into DIR.
 - In GitHub Actions, a summary of failures and their reasons is added to the run page.
 """
@@ -24,8 +24,9 @@ CASE_WORK_DIRS = pytest.StashKey[dict]()
 def pytest_addoption(parser):
     group = parser.getgroup("scalesim", "SCALE-Sim tests")
     group.addoption("--update-golden", action="store_true", default=False,
-                    help="Rewrite golden files that differ from the new output, to accept an "
-                         "intended change. Review the result with git diff before committing.")
+                    help="For maintainers: rewrite golden files that differ from the new "
+                         "output, to accept a reviewed output change. Pull requests from forks "
+                         "must not change golden files (see test/README.md).")
     group.addoption("--keep-outputs", metavar="DIR", default=None,
                     help="Copy the inputs and outputs of each case with a failing check into "
                          "DIR, for debugging.")

@@ -4,7 +4,11 @@ value by value, with the outputs stored in its golden folder.
 
 Reports must match exactly for whole numbers (cycles, counts) and within a relative
 1e-9 for fractions. Traces must match exactly; a failure shows the first row that
-differs. To accept an intended change, run with --update-golden and commit the result.
+differs.
+
+The golden files are the maintainers' reference. A pull request does not change them:
+when a change is meant to alter the output, a maintainer reviews the difference and
+updates the files with --update-golden (see test/README.md).
 """
 
 import pytest
@@ -17,9 +21,9 @@ HOW_TO_DEBUG = (
     "    pytest test/test_golden.py -k {name} --keep-outputs sim-outputs\n"
     "and compare sim-outputs/{name}/outputs/{name}/ with {golden}/.\n"
     "In CI, download the run's failed-outputs artifact instead.\n"
-    "If the change is intended, run\n"
-    "    pytest test/test_golden.py --update-golden\n"
-    "and commit the updated files, explaining in the PR why the output changed.")
+    "Do not change the golden files in your pull request. If your change is meant to change\n"
+    "the simulator's output, explain why in the pull request: the maintainers review the\n"
+    "difference and update the golden files themselves (see test/README.md).")
 
 
 def _file_params():
@@ -64,5 +68,5 @@ def test_no_output_without_golden_copy(case, simulate, update_golden, record_pro
     if extra:
         pytest.fail(f"The run wrote files that have no golden copy in {case.golden_dir}/: "
                     f"{', '.join(extra)}\n"
-                    "If they are new on purpose, add them with\n"
-                    "    pytest test/test_golden.py --update-golden", pytrace=False)
+                    "If the new file is intended, say so in the pull request: the "
+                    "maintainers add its golden copy (see test/README.md).", pytrace=False)

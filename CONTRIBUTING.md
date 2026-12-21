@@ -29,7 +29,11 @@ pip install -e . -r requirements-dev.txt
 pytest -n auto --dist loadgroup
 ```
 
-If your change is meant to change the simulator's output, update the stored golden outputs
-with `pytest test/test_golden.py --update-golden`, commit them with your change, and explain
-in the pull request why the output changed. [test/README.md](test/README.md) describes what
-is tested and how to read a failure.
+Do not change the golden files (`test/**/golden_trace*/`) in a pull request; CI rejects
+that for pull requests from forks. If your change is meant to change the simulator's output,
+leave them as they are and explain in the pull request why the output changes. The
+maintainers review the difference and update the golden files themselves.
+
+When the tests on `main` change, open pull requests are tested again against the new tests
+before they can be merged. [test/README.md](test/README.md) describes what is tested, how
+to read a failure, and the maintainers' steps.

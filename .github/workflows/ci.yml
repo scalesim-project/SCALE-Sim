@@ -84,23 +84,61 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # The golden outputs are the maintainers' reference (see test/README.md). A pull request
+  # from a fork must not change them. A branch inside this repository, which only
+  # maintainers can push to, may; reviewers get a notice listing the changed files.
+  golden-files:
+    name: Golden files
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The merge of the pull request into its base branch, plus both of its parents.
+          fetch-depth: 2
+      - name: Check whether the pull request changes golden files
+        env:
+          FROM_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
+        run: |
+          # HEAD is the pull request merged into its base branch; HEAD^1 is the base branch.
+          changed=$(git diff --name-only HEAD^1 HEAD -- ':(glob)test/**/golden_trace*/**')
+          if [ -z "$changed" ]; then
+            echo "This pull request does not change any golden file."
+            exit 0
+          fi
+          count=$(printf '%s\n' "$changed" | wc -l)
+          echo "Golden files changed by this pull request:"
+          printf '%s\n' "$changed" | sed 's/^/  - /'
+          if [ "$FROM_FORK" = "true" ]; then
+            echo "::error::This pull request changes $count golden file(s). Golden files are maintained by the SCALE-Sim maintainers. Please remove these changes and explain in the pull request why the output changes (see test/README.md)."
+            exit 1
+          fi
+          echo "::warning::This pull request changes $count golden file(s). That is allowed because its branch is in this repository. Reviewers: check that the output change is intended."
+
   # One stable check name that is green only if every job above is green.
   # Mark "CI result" as a required status check for the main branch.
   ci-result:
     name: CI result
     if: always()
-    needs: [lint, test]
+    needs: [lint, test, golden-files]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Check that lint and all tests passed
+      - name: Check that lint, tests and the golden-file check passed
         env:
           LINT_RESULT: ${{ needs.lint.result }}
           TEST_RESULT: ${{ needs.test.result }}
+          GOLDEN_RESULT: ${{ needs.golden-files.result }}
         run: |
           echo "Lint: $LINT_RESULT"
           echo "Tests: $TEST_RESULT"
+          echo "Golden files: $GOLDEN_RESULT (skipped outside pull requests)"
           if [ "$LINT_RESULT" != "success" ] || [ "$TEST_RESULT" != "success" ]; then
             echo "::error::CI failed. Open the failed job above to see which check failed and why."
+            exit 1
+          fi
+          if [ "$GOLDEN_RESULT" != "success" ] && [ "$GOLDEN_RESULT" != "skipped" ]; then
+            echo "::error::CI failed: this pull request changes golden files. See the Golden files job."
             exit 1
           fi
