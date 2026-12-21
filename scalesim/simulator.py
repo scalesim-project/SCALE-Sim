@@ -295,7 +295,8 @@ class simulator:
 
         total_cycles = 0
         for layer_obj in self.single_layer_sim_object_list:
-            cycles_this_layer = int(layer_obj.get_compute_report_items[0])
+            # Item 1 is Total Cycles (compute and stall); item 0 also includes the prefetch
+            cycles_this_layer = int(layer_obj.get_compute_report_items()[1])
             total_cycles += cycles_this_layer
 
         return total_cycles

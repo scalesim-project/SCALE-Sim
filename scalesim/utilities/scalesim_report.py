@@ -55,7 +55,7 @@ class ScalesimReport:
         Method to load data of the detail report.
         """
         csv_filename = data_dir + '/' + run_name + '/DETAILED_ACCESS_REPORT.csv'
-        self.bandwidths_df = pd.read_csv(csv_filename, sep=r'\s*,\s*', engine='python')
+        self.details_df = pd.read_csv(csv_filename, sep=r'\s*,\s*', engine='python')
         self.details_df_ready = True
 
     #
