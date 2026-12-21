@@ -207,6 +207,128 @@ def test_only_depthwise_rows_carry_the_depthwise_marker(tmp_path):
     assert scalesim_layers(tmp_path / "named.csv") == [("Dphead", 6, 6, 6 * 6 * 3 * 3 * 4 * 8)]
 
 
+# ---- Operations called as functions ----------------------------------------------------------
+
+def test_functions_and_operators_are_written_like_layers():
+    """Convolutions, fully connected layers and matrix multiplications are rows however the
+    model calls them: as torch.nn layers, as functions or with the @ operator.
+
+    A row is named after the module the call is made in, followed by the operation.
+    """
+    need("torch")
+    import torch
+    from torch import nn
+    from torch.nn import functional as F
+
+    class Block(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.weight = nn.Parameter(torch.zeros(8, 3, 3, 3))
+            self.depthwise = nn.Parameter(torch.zeros(8, 1, 3, 3))
+            self.project = nn.Parameter(torch.zeros(5, 8))
+
+        def forward(self, x):
+            x = F.conv2d(x, self.weight, padding=1)                       # 6x6 -> 6x6
+            x = F.conv2d(x, self.depthwise, stride=2, padding=1, groups=8)  # 6x6 -> 3x3
+            tokens = x.flatten(2).transpose(1, 2)                         # 9 positions x 8
+            scores = tokens @ tokens.transpose(1, 2)                      # (9x8) x (8x9)
+            mixed = torch.matmul(scores, tokens)                          # (9x9) x (9x8)
+            mixed = torch.bmm(mixed, mixed.transpose(1, 2)).matmul(tokens)  # two more
+            return F.linear(mixed, self.project)                          # 9 positions, 8 -> 5
+
+    class Net(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.block = Block()
+
+        def forward(self, x):
+            return self.block(x)
+
+    rows, not_converted = torch_to_topo.model_to_rows(Net(), input_size=(3, 6, 6))
+    assert rows == [
+        ["block.conv2d", 8, 8, 3, 3, 3, 8, 1],
+        ["DP_block.conv2d", 7, 7, 3, 3, 8, 1, 2],     # depthwise
+        ["block.matmul", 9, 1, 1, 1, 8, 9, 1],
+        ["block.matmul_2", 9, 1, 1, 1, 9, 8, 1],
+        ["block.matmul_3", 9, 1, 1, 1, 8, 9, 1],
+        ["block.matmul_4", 9, 1, 1, 1, 9, 8, 1],
+        ["block.linear", 9, 1, 1, 1, 8, 5, 1],
+    ]
+    assert not_converted == {}
+
+    conv_only, _ = torch_to_topo.model_to_rows(Net(), input_size=(3, 6, 6), include_linear=False)
+    assert [row[0] for row in conv_only] == ["block.conv2d", "DP_block.conv2d"]
+
+
+def test_pytorch_is_left_as_it_was_after_a_conversion():
+    """Recording changes nothing for code that runs after the conversion."""
+    need("torch")
+    import torch
+    before = (torch.matmul, torch.nn.functional.conv2d, torch.nn.functional.linear,
+              torch.Tensor.matmul, torch.Tensor.__matmul__,
+              torch.backends.mha.get_fastpath_enabled())
+    torch_to_topo.model_to_rows(small_net(), input_size=(3, 16, 16))
+    with pytest.raises(torch_to_topo.ConversionError):
+        torch_to_topo.model_to_rows(torch.nn.Conv2d(3, 4, 3, stride=(2, 1)), input_size=(3, 16, 16))
+    after = (torch.matmul, torch.nn.functional.conv2d, torch.nn.functional.linear,
+             torch.Tensor.matmul, torch.Tensor.__matmul__,
+             torch.backends.mha.get_fastpath_enabled())
+    assert after == before
+    assert "__matmul__" not in torch.Tensor.__dict__
+
+
+@pytest.mark.parametrize("need_weights", [False, True])
+def test_attention_is_written_as_its_multiplications(need_weights):
+    """nn.MultiheadAttention: the input projection, two multiplications per head (query x
+    key, then weights x value) and the output projection.
+
+    Both ways PyTorch computes attention, with and without returning the weights, give the
+    same rows. 5 positions, 16 features, 4 heads of 4 features.
+    """
+    need("torch")
+    import torch
+    from torch import nn
+
+    class Attend(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.attn = nn.MultiheadAttention(16, 4, batch_first=True)
+
+        def forward(self, x):
+            return self.attn(x, x, x, need_weights=need_weights)[0]
+
+    rows, not_converted = torch_to_topo.model_to_rows(Attend(), example_input=torch.zeros(1, 5, 16))
+    assert not_converted == {}
+    assert [row[1:] for row in rows] == (
+        [[5, 1, 1, 1, 16, 48, 1]]                   # one projection to query, key and value
+        + [[5, 1, 1, 1, 4, 5, 1]] * 4               # per head: (5 x 4) x (4 x 5)
+        + [[5, 1, 1, 1, 5, 4, 1]] * 4               # per head: (5 x 5) x (5 x 4)
+        + [[5, 1, 1, 1, 16, 16, 1]])                # output projection
+    assert all(row[0].startswith("attn.") for row in rows)
+
+
+def test_vision_transformer_by_name(tmp_path):
+    """ViT-B/16: the patch convolution, 12 blocks of attention and MLP, and the classifier.
+
+    197 tokens of 768 features, 12 heads of 64. The MAC count is worked out by hand here.
+    """
+    need("torch", "torchvision")
+    completed = run_cli(["-m", "vit_b_16", "-p", str(tmp_path)], tmp_path)
+    assert completed.returncode == 0, completed.stderr
+    rows_per_block = 1 + 2 * 12 + 1 + 2             # projection, attention, projection, MLP
+    assert f"Wrote {1 + 12 * rows_per_block + 1} layers to" in completed.stdout
+    assert "Not converted" not in completed.stdout
+
+    tokens, width, heads, mlp = 197, 768, 12, 3072
+    block = (tokens * width * 3 * width                      # input projection
+             + 2 * heads * tokens * (width // heads) * tokens   # two multiplications per head
+             + tokens * width * width                        # output projection
+             + 2 * tokens * width * mlp)                     # MLP up and down
+    expected = 14 * 14 * (16 * 16 * 3) * width + 12 * block + width * 1000
+    layers = scalesim_layers(tmp_path / "vit_b_16.csv")
+    assert sum(macs for *_, macs in layers) == expected
+
+
 # ---- What cannot be converted ----------------------------------------------------------------
 
 def test_unequal_strides_are_rejected_by_name():
@@ -219,13 +341,27 @@ def test_unequal_strides_are_rejected_by_name():
 
 
 def test_layers_the_format_cannot_express_are_reported(tmp_path):
-    """A transposed convolution is not written, and the caller is told so."""
+    """A transposed convolution is not written, and the caller is told so. So are recurrent
+    layers and einsum."""
     need("torch")
     from torch import nn
     model = nn.Sequential(nn.Conv2d(3, 4, 3), nn.ConvTranspose2d(4, 4, 2, stride=2))
     count, not_converted = torch_to_topo.write_topology(model, tmp_path / "t.csv",
                                                         input_size=(3, 8, 8))
-    assert (count, not_converted) == (1, {"ConvTranspose2d": 1})
+    assert (count, not_converted) == (1, {"conv_transpose2d": 1})
+
+    import torch
+
+    class Other(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.rnn = nn.LSTM(8, 4, batch_first=True)
+
+        def forward(self, x):
+            return torch.einsum("bij,bkj->bik", x, x) + self.rnn(x)[0].sum()
+
+    rows, not_converted = torch_to_topo.model_to_rows(Other(), example_input=torch.zeros(1, 5, 8))
+    assert (rows, not_converted) == ([], {"LSTM": 1, "einsum": 1})
 
     with pytest.raises(torch_to_topo.ConversionError, match="nothing to write"):
         torch_to_topo.write_topology(nn.Sequential(nn.ReLU()), tmp_path / "empty.csv",

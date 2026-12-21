@@ -121,10 +121,10 @@ from scalesim.torch_to_topo import write_topology
 write_topology(model, "my_model.csv", input_size=(3, 224, 224))
 ```
 
-The converter writes `Conv1d`, `Conv2d` and `Linear` layers in the order they run. Since SCALE-Sim convolutions have no padding, the IFMAP dimensions include the padding the layer reads so that output sizes and MAC counts match PyTorch.
+The converter writes 1-D and 2-D convolutions, fully connected layers and matrix multiplications in the order they run. Since SCALE-Sim convolutions have no padding, the IFMAP dimensions include the padding the layer reads so that output sizes and MAC counts match PyTorch.
 
-- Only `torch.nn` modules are visible to the converter. It skips function calls such as `torch.nn.functional.conv2d` and `torch.matmul`.
-- The converter lists transposed convolutions, 3-D convolutions, recurrent layers and attention because the topology format cannot represent them.
+- The converter sees these operations however the model calls them: as `torch.nn` layers, as functions such as `torch.nn.functional.conv2d` and `torch.matmul`, or with the `@` operator. Attention is written as its matrix multiplications, one pair per head.
+- The converter lists transposed convolutions, 3-D convolutions, recurrent layers and `einsum` because the topology format cannot represent them.
 - The format has one stride. If a layer needs different strides in the two directions, conversion stops with an error naming the layer.
 - For dilated convolutions, the MAC count is correct but the area read is not modeled.
 

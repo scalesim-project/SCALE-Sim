@@ -9,27 +9,38 @@ or, from Python, for any torch.nn.Module:
     from scalesim.torch_to_topo import write_topology
     write_topology(model, "my_model.csv", input_size=(3, 224, 224))
 
-The model is run once on an input of batch size 1. Every convolution (Conv1d, Conv2d) and
-fully connected layer (Linear) that runs becomes one row of the topology file, in the
-order in which the layers run:
+The model is run once on an input of batch size 1. Every 1-D or 2-D convolution, every
+fully connected layer and every matrix multiplication that runs becomes a row of the
+topology file, in the order in which they run. The operations are recorded where PyTorch
+computes them, so it does not matter how the model calls them: as torch.nn layers
+(Conv1d, Conv2d, Linear, MultiheadAttention, ...), as functions
+(torch.nn.functional.conv2d, torch.nn.functional.linear, torch.matmul, torch.bmm, ...) or
+with the @ operator.
 
 - The IFMAP size of a row is the size the layer reads to produce its output, which
   includes padding: SCALE-Sim's convolution has no padding, so a 3x3 convolution with
   padding 1 on a 56x56 input is written with a 58x58 IFMAP. The output size and the
   number of multiply-accumulate operations of each row are those of the PyTorch layer.
-- A Linear layer is a 1x1 convolution: channels = in_features, filters = out_features.
-  Applied to a sequence, each position is one row of the IFMAP.
+- A fully connected layer is a 1x1 convolution: channels = in_features, filters =
+  out_features. Applied to a sequence, each position is one row of the IFMAP.
+- A matrix multiplication A (M x K) times B (K x N) is a 1x1 convolution too: M IFMAP
+  rows, K channels, N filters. A batched multiplication is one row per matrix pair, so
+  attention is one pair of rows per head.
 - A depthwise convolution uses SCALE-Sim's "DP" naming: SCALE-Sim simulates it as one
   layer per channel. Other grouped convolutions are written as one row per group.
+- A row is named after the torch.nn module it runs in. An operation that a module calls
+  as a function gets the module's name followed by the operation, e.g. "block.matmul".
 
 Layers that do no convolution or matrix multiplication (activations, pooling,
-normalization) are not part of a SCALE-Sim topology. Layers that SCALE-Sim's topology
-format cannot express are listed when the file is written, not left out silently.
+normalization) are not part of a SCALE-Sim topology. Operations that SCALE-Sim's topology
+format cannot express (transposed and 3-D convolutions, recurrent layers, einsum) are
+listed when the file is written, not left out silently.
 
 PyTorch is needed only for this conversion (pip install -r requirements-torch.txt).
 """
 
 import argparse
+import contextlib
 import importlib
 import os
 import sys
@@ -42,6 +53,11 @@ HEADER = ("Layer name, IFMAP Height, IFMAP Width, Filter Height, Filter Width, C
 DEPTHWISE_MARK = "DP"
 
 INSTALL_HINT = "PyTorch is needed for this: pip install -r requirements-torch.txt"
+
+# Operations that multiply but that the topology format cannot express
+UNSUPPORTED_FUNCTIONS = ("conv3d", "conv_transpose1d", "conv_transpose2d", "conv_transpose3d",
+                         "bilinear", "einsum", "tensordot")
+MATMUL_FUNCTIONS = ("matmul", "mm", "bmm", "mv", "addmm", "baddbmm")
 
 
 class ConversionError(ValueError):
@@ -56,65 +72,242 @@ def _torch():
     return torch
 
 
-def _row_name(name, taken, depthwise=False):
-    """A unique layer name without characters that the topology file cannot hold."""
-    name = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in name) or "layer"
-    # Only a depthwise row may carry the depthwise marker
-    name = name.replace(DEPTHWISE_MARK, DEPTHWISE_MARK.capitalize())
-    if depthwise:
-        name = DEPTHWISE_MARK + "_" + name
-    unique, count = name, 1
-    while unique in taken:
-        count += 1
-        unique = f"{name}_{count}"
-    taken.add(unique)
-    return unique
+def _product(values):
+    result = 1
+    for value in values:
+        result *= int(value)
+    return result
 
 
-def _conv_rows(name, module, output_shape, taken):
-    """Topology rows of one call of a Conv1d or Conv2d layer."""
-    kernel = list(module.kernel_size)
-    stride = list(module.stride)
-    out_size = list(output_shape[2:])
-    if len(kernel) == 1:                     # Conv1d: a column of height L
-        kernel, stride, out_size = kernel + [1], stride + [stride[0]], out_size + [1]
+class _Recorder:
+    """Collects the topology rows of the operations that run during one forward pass."""
 
-    # SCALE-Sim has one stride for both directions. A direction with a single output
-    # position takes no stride at all, so it can use the other direction's value.
-    if out_size[0] == 1:
-        stride[0] = stride[1]
-    if out_size[1] == 1:
-        stride[1] = stride[0]
-    if stride[0] != stride[1]:
-        raise ConversionError(
-            f"Layer '{name}' has stride {tuple(module.stride)}. A SCALE-Sim topology has one "
-            "stride for both directions.")
+    def __init__(self, torch, model, include_linear):
+        self.torch = torch
+        self.include_linear = include_linear
+        self.module_names = {module: name for name, module in model.named_modules()}
+        self.root_name = type(model).__name__
+        self.running = []            # the modules whose forward is running, innermost last
+        self.rows = []
+        self.taken = set()
+        self.not_converted = {}
 
-    # The size the layer reads to produce its output (the input plus padding):
-    # SCALE-Sim computes ceil((ifmap - filter + stride) / stride) output positions.
-    ifmap = [(out_size[i] - 1) * stride[i] + kernel[i] for i in (0, 1)]
+    # ---- names ----
+    def _name(self, operation, depthwise=False):
+        """A unique row name: the module the operation runs in, and the operation itself
+        when the module is not a layer of that kind."""
+        nn = self.torch.nn
+        module = self.running[-1] if self.running else None
+        module_name = self.module_names.get(module, "")
+        if isinstance(module, (nn.Conv1d, nn.Conv2d, nn.Linear)):
+            name = module_name or self.root_name
+        else:
+            name = f"{module_name}.{operation}" if module_name else operation
 
-    groups = module.groups
-    channels = module.in_channels // groups
-    filters = module.out_channels // groups
-    if groups == 1:
-        return [[_row_name(name, taken), *ifmap, *kernel, channels, filters, stride[0]]]
-    if channels == 1:
-        # Depthwise: SCALE-Sim expands this row into one layer per channel, each with
-        # one channel and 'filters' filters.
-        return [[_row_name(name, taken, depthwise=True), *ifmap, *kernel, groups, filters,
-                 stride[0]]]
-    return [[_row_name(f"{name}_group{group}", taken), *ifmap, *kernel, channels, filters,
-             stride[0]] for group in range(groups)]
+        name = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in name) or "layer"
+        # Only a depthwise row may carry the depthwise marker
+        name = name.replace(DEPTHWISE_MARK, DEPTHWISE_MARK.capitalize())
+        if depthwise:
+            name = DEPTHWISE_MARK + "_" + name
+        unique, count = name, 1
+        while unique in self.taken:
+            count += 1
+            unique = f"{name}_{count}"
+        self.taken.add(unique)
+        return unique
+
+    # ---- operations ----
+    def convolution(self, operation, weight_shape, stride, groups, output_shape):
+        """One call of a 1-D or 2-D convolution with a weight of shape
+        (filters, channels per group, kernel...)."""
+        dims = len(weight_shape) - 2
+        kernel = [int(size) for size in weight_shape[2:]]
+        stride = [int(stride)] * dims if isinstance(stride, int) else [int(s) for s in stride]
+        if len(stride) == 1 and dims == 2:
+            stride = stride * 2
+        out_size = [int(size) for size in output_shape[-dims:]]
+        if dims == 1:                        # a column of height L
+            kernel, stride, out_size = kernel + [1], stride + [stride[0]], out_size + [1]
+
+        # SCALE-Sim has one stride for both directions. A direction with a single output
+        # position takes no stride at all, so it can use the other direction's value.
+        given_stride = tuple(stride[:dims])
+        if out_size[0] == 1:
+            stride[0] = stride[1]
+        if out_size[1] == 1:
+            stride[1] = stride[0]
+        if stride[0] != stride[1]:
+            name = self._name(operation)
+            raise ConversionError(
+                f"Layer '{name}' has stride {given_stride}. A SCALE-Sim topology has one "
+                "stride for both directions.")
+
+        # The size the layer reads to produce its output (the input plus padding):
+        # SCALE-Sim computes ceil((ifmap - filter + stride) / stride) output positions.
+        ifmap = [(out_size[i] - 1) * stride[i] + kernel[i] for i in (0, 1)]
+
+        groups = int(groups)
+        channels = int(weight_shape[1])
+        filters = int(weight_shape[0]) // groups
+        if groups == 1:
+            self.rows.append([self._name(operation), *ifmap, *kernel, channels, filters,
+                              stride[0]])
+        elif channels == 1:
+            # Depthwise: SCALE-Sim expands this row into one layer per channel, each with
+            # one channel and 'filters' filters.
+            self.rows.append([self._name(operation, depthwise=True), *ifmap, *kernel, groups,
+                              filters, stride[0]])
+        else:
+            base = self._name(operation)
+            self.taken.discard(base)
+            for group in range(groups):
+                name = f"{base}_group{group}"
+                self.taken.add(name)
+                self.rows.append([name, *ifmap, *kernel, channels, filters, stride[0]])
+
+    def linear(self, input_shape, weight_shape):
+        """One call of a fully connected layer: a 1x1 convolution."""
+        if not self.include_linear:
+            return
+        # Every dimension before the last is a position, e.g. the tokens of a sequence.
+        # (The model runs on one input, so there is no batch to leave out. Inside
+        # attention the tokens come first and the batch of one second.)
+        positions = _product(list(input_shape)[:-1])
+        self.rows.append([self._name("linear"), positions, 1, 1, 1, int(weight_shape[1]),
+                          int(weight_shape[0]), 1])
+
+    def matmul(self, left_shape, right_shape, operation="matmul"):
+        """One matrix multiplication (..., M, K) x (..., K, N): a 1x1 convolution over M
+        positions with K channels and N filters, once for every matrix pair."""
+        if not self.include_linear:
+            return
+        left, right = list(left_shape), list(right_shape)
+        if len(left) == 1:
+            left = [1] + left                # a vector on the left is one row
+        if len(right) == 1:
+            right = right + [1]              # a vector on the right is one column
+        pairs = _product(self.torch.broadcast_shapes(tuple(left[:-2]), tuple(right[:-2])))
+        for _ in range(pairs):
+            self.rows.append([self._name(operation), int(left[-2]), 1, 1, 1, int(left[-1]),
+                              int(right[-1]), 1])
+
+    def attention(self, query_shape, key_shape, value_shape):
+        """scaled_dot_product_attention: query x key^T, then the weights x value."""
+        query, key, value = list(query_shape), list(key_shape), list(value_shape)
+        self.matmul(query, key[:-2] + [key[-1], key[-2]])
+        self.matmul(query[:-1] + [key[-2]], value)
+
+    def unsupported(self, label):
+        self.not_converted[label] = self.not_converted.get(label, 0) + 1
 
 
-def _linear_row(name, module, input_shape, taken):
-    """Topology row of one call of a Linear layer: a 1x1 convolution."""
-    positions = 1
-    for dim in list(input_shape)[1:-1]:      # e.g. the tokens of a sequence
-        positions *= int(dim)
-    return [_row_name(name, taken), positions, 1, 1, 1, module.in_features,
-            module.out_features, 1]
+def _argument(args, kwargs, position, keyword, default=None):
+    if keyword in kwargs:
+        return kwargs[keyword]
+    return args[position] if len(args) > position else default
+
+
+@contextlib.contextmanager
+def _recording(recorder):
+    """While this is active, PyTorch's convolution, linear and matrix multiplication
+    functions report their calls to `recorder`. Everything is put back at the end."""
+    torch = recorder.torch
+    functional = torch.nn.functional
+    missing = object()
+    replaced = []
+
+    def replace(owner, attribute, make_wrapper):
+        original = getattr(owner, attribute, None)
+        if original is None:
+            return
+        replaced.append((owner, attribute, owner.__dict__.get(attribute, missing)))
+        setattr(owner, attribute, make_wrapper(original))
+
+    def conv_wrapper(operation):
+        def make(original):
+            def wrapper(*args, **kwargs):
+                output = original(*args, **kwargs)
+                recorder.convolution(operation, _argument(args, kwargs, 1, "weight").shape,
+                                     _argument(args, kwargs, 3, "stride", 1),
+                                     _argument(args, kwargs, 6, "groups", 1), output.shape)
+                return output
+            return wrapper
+        return make
+
+    def linear_wrapper(original):
+        def wrapper(*args, **kwargs):
+            recorder.linear(_argument(args, kwargs, 0, "input").shape,
+                            _argument(args, kwargs, 1, "weight").shape)
+            return original(*args, **kwargs)
+        return wrapper
+
+    def matmul_wrapper(operation):
+        def make(original):
+            def wrapper(*args, **kwargs):
+                tensors = [value for value in list(args) + list(kwargs.values())
+                           if isinstance(value, torch.Tensor)]
+                # addmm and baddbmm add a tensor first: the product is the last two
+                left, right = tensors[-2:] if operation.endswith("addmm") or \
+                    operation == "baddbmm" else tensors[:2]
+                recorder.matmul(left.shape, right.shape)
+                return original(*args, **kwargs)
+            return wrapper
+        return make
+
+    def attention_wrapper(original):
+        def wrapper(*args, **kwargs):
+            recorder.attention(_argument(args, kwargs, 0, "query").shape,
+                               _argument(args, kwargs, 1, "key").shape,
+                               _argument(args, kwargs, 2, "value").shape)
+            return original(*args, **kwargs)
+        return wrapper
+
+    def unsupported_wrapper(label):
+        def make(original):
+            def wrapper(*args, **kwargs):
+                recorder.unsupported(label)
+                return original(*args, **kwargs)
+            return wrapper
+        return make
+
+    def module_started(module, _inputs):
+        recorder.running.append(module)
+
+    def module_finished(_module, _inputs, _output):
+        recorder.running.pop()
+
+    hooks = [torch.nn.modules.module.register_module_forward_pre_hook(module_started),
+             torch.nn.modules.module.register_module_forward_hook(module_finished,
+                                                                  always_call=True)]
+    # The compiled fast path of attention layers would hide their multiplications
+    attention_backend = getattr(torch.backends, "mha", None)
+    fast_path = attention_backend.get_fastpath_enabled() if attention_backend else None
+    try:
+        if attention_backend:
+            attention_backend.set_fastpath_enabled(False)
+        for owner in (functional, torch):
+            replace(owner, "conv1d", conv_wrapper("conv1d"))
+            replace(owner, "conv2d", conv_wrapper("conv2d"))
+            for name in UNSUPPORTED_FUNCTIONS:
+                replace(owner, name, unsupported_wrapper(name))
+        replace(functional, "linear", linear_wrapper)
+        replace(functional, "scaled_dot_product_attention", attention_wrapper)
+        for name in MATMUL_FUNCTIONS:
+            replace(torch, name, matmul_wrapper(name))
+            replace(torch.Tensor, name, matmul_wrapper(name))
+        # The @ operator. (Tensor.__rmatmul__ calls torch.matmul itself.)
+        replace(torch.Tensor, "__matmul__", matmul_wrapper("matmul"))
+        yield
+    finally:
+        for owner, attribute, original in reversed(replaced):
+            if original is missing:
+                delattr(owner, attribute)
+            else:
+                setattr(owner, attribute, original)
+        if attention_backend:
+            attention_backend.set_fastpath_enabled(fast_path)
+        for hook in hooks:
+            hook.remove()
 
 
 def model_to_rows(model, input_size=(3, 224, 224), include_linear=True, example_input=None):
@@ -124,51 +317,32 @@ def model_to_rows(model, input_size=(3, 224, 224), include_linear=True, example_
     Args:
         model: a torch.nn.Module.
         input_size: shape of one input without the batch dimension, e.g. (3, 224, 224).
-        include_linear: also write Linear layers (as 1x1 convolutions).
+        include_linear: also write fully connected layers and matrix multiplications (as
+                        1x1 convolutions). Without it, only convolutions are written.
         example_input: a tensor, or a tuple of tensors, to call the model with in place
                        of a zero tensor of `input_size`. Use it for models that take
                        several inputs or integer inputs.
 
     Returns:
         (rows, not_converted): rows are lists [name, IFMAP height, IFMAP width, filter
-        height, filter width, channels, filters, stride]; not_converted maps the class
-        name of layers that could not be written to how many the model has.
+        height, filter width, channels, filters, stride]; not_converted maps the name of
+        an operation that could not be written to how many times the model uses it.
 
     Raises:
         ConversionError: a layer cannot be expressed in the topology format.
     """
     torch = _torch()
-    nn = torch.nn
+    recorder = _Recorder(torch, model, include_linear)
 
-    names = {module: name for name, module in model.named_modules()}
-    rows, taken, handles = [], set(), []
-
-    def on_conv(module, _inputs, output):
-        rows.extend(_conv_rows(names.get(module) or type(module).__name__, module,
-                               output.shape, taken))
-
-    def on_linear(module, inputs, _output):
-        rows.append(_linear_row(names.get(module) or type(module).__name__, module,
-                                inputs[0].shape, taken))
-
-    # Layers with weights that multiply but that the topology format cannot express
-    unsupported = (nn.Conv3d, nn.ConvTranspose1d, nn.ConvTranspose2d, nn.ConvTranspose3d,
-                   nn.RNNBase, nn.MultiheadAttention, nn.Bilinear)
-    not_converted = {}
+    # Recurrent layers run inside PyTorch's compiled code, where nothing can be recorded
     for module in model.modules():
-        if isinstance(module, (nn.Conv1d, nn.Conv2d)) and not isinstance(module, unsupported):
-            handles.append(module.register_forward_hook(on_conv))
-        elif isinstance(module, nn.Linear):
-            if include_linear:
-                handles.append(module.register_forward_hook(on_linear))
-        elif isinstance(module, unsupported):
-            kind = type(module).__name__
-            not_converted[kind] = not_converted.get(kind, 0) + 1
+        if isinstance(module, torch.nn.RNNBase):
+            recorder.unsupported(type(module).__name__)
 
     was_training = model.training
     model.eval()
     try:
-        with torch.no_grad():
+        with torch.no_grad(), _recording(recorder):
             if example_input is None:
                 model(torch.zeros(1, *input_size))
             elif isinstance(example_input, (tuple, list)):
@@ -176,11 +350,9 @@ def model_to_rows(model, input_size=(3, 224, 224), include_linear=True, example_
             else:
                 model(example_input)
     finally:
-        for handle in handles:
-            handle.remove()
         model.train(was_training)
 
-    return rows, not_converted
+    return recorder.rows, recorder.not_converted
 
 
 def write_topology(model, filename, input_size=(3, 224, 224), include_linear=True,
@@ -194,8 +366,8 @@ def write_topology(model, filename, input_size=(3, 224, 224), include_linear=Tru
                                         include_linear=include_linear,
                                         example_input=example_input)
     if not rows:
-        raise ConversionError("The model ran no Conv1d, Conv2d or Linear layer, so there is "
-                              "nothing to write.")
+        raise ConversionError("The model ran no convolution, fully connected layer or matrix "
+                              "multiplication, so there is nothing to write.")
     folder = os.path.dirname(os.path.abspath(filename))
     os.makedirs(folder, exist_ok=True)
     with open(filename, "w", encoding="utf-8") as handle:
@@ -213,7 +385,7 @@ def create_conv_topo(model, path="./topologies/custom", filename="",
     `input_dim` includes the batch dimension, which is not used: the topology describes
     one input. Without a file name, the file is named after the model's class.
     """
-    if filename == "":
+    if not filename:
         filename = type(model).__name__ + "_custom.csv"
     target = os.path.join(path, filename)
     write_topology(model, target, input_size=tuple(input_dim)[1:], include_linear=include_lin)
@@ -270,7 +442,8 @@ def main(argv=None):
                         help="Shape of one input without the batch dimension "
                              "(default: 3,224,224)")
     parser.add_argument('--conv-only', action='store_true',
-                        help="Leave out the fully connected (Linear) layers")
+                        help="Write the convolutions only: leave out the fully connected "
+                             "layers and the matrix multiplications")
     args = parser.parse_args(argv)
 
     try:
