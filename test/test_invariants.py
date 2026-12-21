@@ -6,6 +6,7 @@ bandwidth modes, conv and GEMM workloads, sparsity, custom layout, time model). 
 failure names the rule, the case, the layer and the values that break the rule.
 """
 
+import dataclasses
 import math
 
 import numpy as np
@@ -50,13 +51,16 @@ TRACE_NAMES = [f"{operand}_{mem}_TRACE.csv"
 # lands, the check starts passing and the test fails with "known bug no longer reproduces":
 # remove the entry in the same change (and update the golden outputs it affects).
 OS_OFMAP_WRITES_COUNTED_TWICE = (
-    "Known simulator bug: in the OS dataflow, create_ofmap_demand_mat() in "
-    "scalesim/compute/systolic_compute_os.py adds (array rows + array cols) to ofmap_writes for "
-    "every fold on top of the real count, so SRAM OFMAP Writes and Avg OFMAP SRAM BW are too high.")
+    "Known simulator bug (issue #166, reported by hxyyy1): in the OS dataflow, "
+    "create_ofmap_demand_mat() in scalesim/compute/systolic_compute_os.py adds (array rows + "
+    "array cols) to ofmap_writes for every fold on top of the real count, so SRAM OFMAP Writes "
+    "and Avg OFMAP SRAM BW are too high. Cycle counts and traces are not affected.")
 FINAL_OFMAP_DRAIN_OVERLAPS = (
     "Known simulator bug: empty_all_buffers() in scalesim/memory/write_buffer.py starts the "
     "final OFMAP drain at the last SRAM write cycle instead of after the previous drain ends, "
-    "so the OFMAP DRAM trace goes back in time and Avg OFMAP DRAM BW can exceed the bandwidth.")
+    "so two drains overlap: the OFMAP DRAM trace goes back in time, OFMAP DRAM writes can exceed "
+    "the bandwidth, and Total Cycles (incl. prefetch) ends too early. Total Cycles and Stall "
+    "Cycles are not affected.")
 KNOWN_BUGS = {
     "ofmap_sram_trace_count": dict.fromkeys(
         ["os-CALC-conv", "os-CALC-gemm", "os-USER-conv", "os-USER-gemm", "layout-os-USER-conv"],
@@ -66,6 +70,8 @@ KNOWN_BUGS = {
          "tpuv5e-ws-CALC-conv"],
         FINAL_OFMAP_DRAIN_OVERLAPS),
     "ofmap_dram_bandwidth": dict.fromkeys(
+        ["ws-USER-conv", "is-USER-conv"], FINAL_OFMAP_DRAIN_OVERLAPS),
+    "ofmap_dram_words_per_cycle": dict.fromkeys(
         ["ws-USER-conv", "is-USER-conv"], FINAL_OFMAP_DRAIN_OVERLAPS),
 }
 
@@ -106,6 +112,22 @@ def check(problems, what, case=None, known_bug=None):
 
 def close(a, b, rel_tol=1e-9):
     return math.isclose(a, b, rel_tol=rel_tol, abs_tol=1e-9)
+
+
+def output_differences(first_dir, second_dir):
+    """Files that differ between two output folders, with the first difference of each."""
+    first_files = harness.output_files(first_dir)
+    problems = []
+    if harness.output_files(second_dir) != first_files:
+        problems.append(f"the runs wrote different files: {first_files} vs "
+                        f"{harness.output_files(second_dir)}")
+    for rel in first_files:
+        if not (second_dir / rel).is_file():
+            continue
+        if (first_dir / rel).read_bytes() != (second_dir / rel).read_bytes():
+            detail = harness.compare_output_file(first_dir / rel, second_dir / rel)
+            problems.append(f"{rel} differs: " + " ".join(detail)[:300])
+    return problems
 
 
 def per_layer(result):
@@ -217,31 +239,54 @@ def test_calc_mode_has_no_stall_cycles(case, result):  # pylint: disable=unused-
     check(problems, "CALC (estimate bandwidth) mode reported stalls")
 
 
+def _dram_bandwidth(case):
+    """The DRAM interface bandwidth of a USER-mode case, in words per cycle."""
+    return int(case.setting("architecture_presets", "Bandwidth").split(",")[0])
+
+
 @pytest.mark.parametrize("case", USER_CASES, ids=_ids(USER_CASES))
 def test_user_mode_respects_dram_bandwidth(case, result):
-    """No operand's average DRAM bandwidth exceeds the bandwidth it was given.
-
-    In USER mode the simulator takes the IFMAP and FILTER DRAM bandwidths from the
-    [layout] IfmapSRAMBankBandwidth / FilterSRAMBankBandwidth settings and the OFMAP one
-    from the first [architecture_presets] Bandwidth value (scalesim/single_layer_sim.py).
-    """
-    limits = {
-        "Avg IFMAP DRAM BW": float(case.setting("layout", "IfmapSRAMBankBandwidth")),
-        "Avg FILTER DRAM BW": float(case.setting("layout", "FilterSRAMBankBandwidth")),
-        "Avg OFMAP DRAM BW": float(case.setting("architecture_presets", "Bandwidth")
-                                   .split(",")[0]),
-    }
-    problems = {column: [] for column in limits}
+    """No operand's average DRAM bandwidth exceeds [architecture_presets] Bandwidth."""
+    limit = _dram_bandwidth(case)
+    problems = {"read": [], "write": []}
     for row in result.records("BANDWIDTH_REPORT.csv"):
-        for column, limit in limits.items():
+        for column, kind in (("Avg IFMAP DRAM BW", "read"), ("Avg FILTER DRAM BW", "read"),
+                             ("Avg OFMAP DRAM BW", "write")):
             if row[column] > limit * (1 + 1e-9):
-                problems[column].append(f"layer {row['LayerID']}: {column} is "
-                                        f"{row[column]:.6g} words/cycle, above the configured "
-                                        f"{limit:g}")
-    check(problems["Avg IFMAP DRAM BW"] + problems["Avg FILTER DRAM BW"],
-          "DRAM read bandwidth above the configured limit")
-    check(problems["Avg OFMAP DRAM BW"], "DRAM write bandwidth above the configured limit",
+                problems[kind].append(f"layer {row['LayerID']}: {column} is {row[column]:.6g} "
+                                      f"words/cycle, above the configured Bandwidth {limit}")
+    check(problems["read"], "DRAM read bandwidth above the configured limit")
+    check(problems["write"], "DRAM write bandwidth above the configured limit",
           case, known_bug="ofmap_dram_bandwidth")
+
+
+@pytest.mark.parametrize("case", USER_CASES, ids=_ids(USER_CASES))
+def test_user_mode_dram_words_per_cycle(case, result):
+    """In every cycle, each operand moves at most Bandwidth words to or from DRAM.
+
+    Counted from the DRAM traces. The [layout] SRAM bank settings describe on-chip SRAM
+    lines and must not change how fast the DRAM interface runs.
+    """
+    limit = _dram_bandwidth(case)
+    problems = {"read": [], "write": []}
+    for folder in result.layer_dirs():
+        for trace_name, kind in (("IFMAP_DRAM_TRACE.csv", "read"),
+                                 ("FILTER_DRAM_TRACE.csv", "read"),
+                                 ("OFMAP_DRAM_TRACE.csv", "write")):
+            trace = harness.load_trace(folder / trace_name)
+            if not trace.size:
+                continue
+            cycles, row_cycle = np.unique(trace[:, 0], return_inverse=True)
+            words = np.zeros(cycles.size)
+            np.add.at(words, row_cycle, np.count_nonzero(trace[:, 1:] != -1, axis=1))
+            if words.max() > limit:
+                worst = int(np.argmax(words))
+                problems[kind].append(f"{folder.name}/{trace_name}: {int(words[worst])} words "
+                                      f"in cycle {cycles[worst]:g}, but Bandwidth is {limit} "
+                                      f"({int((words > limit).sum()):,} cycles over the limit)")
+    check(problems["read"], "DRAM reads exceed the configured Bandwidth")
+    check(problems["write"], "DRAM writes exceed the configured Bandwidth",
+          case, known_bug="ofmap_dram_words_per_cycle")
 
 
 # ---- 6. Reports agree with each other -------------------------------------------------
@@ -340,14 +385,28 @@ DETERMINISM_CASES = [c for c in INVARIANT_CASES
 def test_same_input_gives_identical_output(case, result, tmp_path):
     """A second run of the same case writes byte-identical reports and traces."""
     again = harness.run_case(case, tmp_path)
-    first_files = harness.output_files(result.out_dir)
-    problems = []
-    if harness.output_files(again.out_dir) != first_files:
-        problems.append(f"the runs wrote different files: {first_files} vs "
-                        f"{harness.output_files(again.out_dir)}")
-    for rel in first_files:
-        diff = harness.compare_output_file(result.out_dir / rel, again.out_dir / rel)
-        if diff or (rel.endswith("_REPORT.csv") and
-                    (result.out_dir / rel).read_bytes() != (again.out_dir / rel).read_bytes()):
-            problems.append(f"{rel} differs between two runs: " + " ".join(diff)[:300])
+    problems = output_differences(result.out_dir, again.out_dir)
     check(problems, "The simulator is not deterministic")
+
+
+# ---- 9. DRAM bandwidth and SRAM bank settings are independent ---------------------------
+
+BANK_SETTING_CASES = [c for c in INVARIANT_CASES if c.name in ("ws-USER-conv", "os-USER-gemm")]
+
+
+@pytest.mark.parametrize("case", BANK_SETTING_CASES, ids=_ids(BANK_SETTING_CASES))
+def test_sram_bank_settings_need_a_custom_layout(case, result, tmp_path):
+    """Without a custom layout, the [layout] SRAM bank settings change no output.
+
+    They describe on-chip SRAM lines for the layout model. In particular they must not set
+    the DRAM bandwidth, which is [architecture_presets] Bandwidth for every operand.
+    """
+    other_banks = dataclasses.replace(case, overrides=case.overrides + (
+        ("layout", "IfmapSRAMBankBandwidth", "64"), ("layout", "IfmapSRAMBankNum", "8"),
+        ("layout", "IfmapSRAMBankPort", "1"),
+        ("layout", "FilterSRAMBankBandwidth", "6"), ("layout", "FilterSRAMBankNum", "2"),
+        ("layout", "FilterSRAMBankPort", "4")))
+    again = harness.run_case(other_banks, tmp_path)
+    check(output_differences(result.out_dir, again.out_dir),
+          "Changing only the SRAM bank settings changed the output of a run without a custom "
+          "layout")

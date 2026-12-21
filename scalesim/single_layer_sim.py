@@ -248,9 +248,12 @@ class single_layer_sim:
             ofmap_backing_bw = 1
             estimate_bandwidth_mode = False
             if self.config.use_user_dram_bandwidth():
+                # The DRAM interface of all three operands runs at the user's Bandwidth. The
+                # [layout] SRAM bank bandwidths describe the on-chip SRAM lines instead, and
+                # are passed separately below.
                 bws = self.config.get_bandwidths_as_list()
-                ifmap_backing_bw = self.config.ifmap_sram_bank_bandwidth
-                filter_backing_bw = self.config.filter_sram_bank_bandwidth
+                ifmap_backing_bw = bws[0]
+                filter_backing_bw = bws[0]
                 ofmap_backing_bw = bws[0]
 
             else:
@@ -272,6 +275,8 @@ class single_layer_sim:
                     ifmap_backing_buf_bw=ifmap_backing_bw,
                     filter_backing_buf_bw=filter_backing_bw,
                     ofmap_backing_buf_bw=ofmap_backing_bw,
+                    ifmap_sram_bandwidth=self.config.ifmap_sram_bank_bandwidth,
+                    filter_sram_bandwidth=self.config.filter_sram_bank_bandwidth,
                     verbose=self.verbose,
                     ifmap_sram_bank_num=self.config.ifmap_sram_bank_num,
                     ifmap_sram_bank_port=self.config.ifmap_sram_bank_port,

@@ -7,6 +7,10 @@ All notable changes to this project will be documented in this file.
 ### Fixes
 - Every simulation crashed on NumPy 2.5 and later with "only 0-dimensional arrays can be
   converted to Python scalars".
+- USER bandwidth mode: the IFMAP and FILTER DRAM interfaces ran at `IfmapSRAMBankBandwidth`
+  and `FilterSRAMBankBandwidth` words per cycle instead of `Bandwidth`. All three operands
+  now use `Bandwidth`; the SRAM bank bandwidths only describe on-chip SRAM lines for custom
+  layouts. Results change for configs where these values differ.
 
 ### Testing and CI
 - Replaced the shell-script output diffs with a pytest suite (see test/README.md). Pull
