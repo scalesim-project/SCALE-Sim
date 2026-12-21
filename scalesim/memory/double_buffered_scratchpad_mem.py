@@ -87,6 +87,7 @@ class double_buffered_scratchpad:
                    ifmap_buf_size_bytes=2, filter_buf_size_bytes=2, ofmap_buf_size_bytes=2,
                    rd_buf_active_frac=0.5, wr_buf_active_frac=0.5,
                    ifmap_backing_buf_bw=1, filter_backing_buf_bw=1, ofmap_backing_buf_bw=1,
+                   ifmap_sram_bandwidth=None, filter_sram_bandwidth=None,
                    ifmap_sram_bank_num=1, ifmap_sram_bank_port=2, filter_sram_bank_num=1, filter_sram_bank_port=2,
                    using_ifmap_custom_layout=False, using_filter_custom_layout=False,
                    config=cfg(), topo=topo()
@@ -141,6 +142,7 @@ class double_buffered_scratchpad:
                                       word_size=word_size,
                                       active_buf_frac=rd_buf_active_frac,
                                       backing_buf_bw=ifmap_backing_buf_bw,
+                                      sram_bandwidth=ifmap_sram_bandwidth,
                                       num_bank=ifmap_sram_bank_num,
                                       num_port=ifmap_sram_bank_port,
                                       enable_layout_evaluation=using_ifmap_custom_layout,
@@ -152,6 +154,7 @@ class double_buffered_scratchpad:
                                        word_size=word_size,
                                        active_buf_frac=rd_buf_active_frac,
                                        backing_buf_bw=filter_backing_buf_bw,
+                                       sram_bandwidth=filter_sram_bandwidth,
                                        num_bank=filter_sram_bank_num,
                                        num_port=filter_sram_bank_port,
                                        enable_layout_evaluation=using_filter_custom_layout,
@@ -302,9 +305,9 @@ class double_buffered_scratchpad:
             np.asarray(ofmap_serviced_cycles).reshape((len(ofmap_serviced_cycles), 1))
         self.ofmap_trace_matrix = np.concatenate((ofmap_services_cycles_np, ofmap_demand_mat),
                                                  axis=1)
-        #self.total_cycles = int(ofmap_serviced_cycles[-1][0])
-        ## Probable fault in sanity check
-        self.total_cycles = int(max(ofmap_serviced_cycles))
+        # Cycles are numbered from 0: when the last OFMAP is written in cycle N - 1, the layer
+        # has taken N cycles.
+        self.total_cycles = int(np.max(ofmap_serviced_cycles)) + 1
 
         # END of serving demands from memory
         self.traces_valid = True

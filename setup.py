@@ -9,7 +9,7 @@ README = (HERE / "README.md").read_text()
 
 setup(
     name='scalesim',
-    version='3.0.0',
+    version='3.1.0',
     description='Systolic CNN AcceLerator Simulator',
     long_description=README,
     long_description_content_type="text/markdown",
@@ -19,7 +19,11 @@ setup(
     maintainer_email='ritik.raj@gatech.edu',
     url='https://github.com/scalesim-project/SCALE-Sim',
     license="MIT",
-    packages=find_packages(),
+    # scalesim, plus the multi-core simulator (the krittika package in multi-core/)
+    packages=find_packages() + find_packages(where='multi-core'),
+    package_dir={'krittika': 'multi-core/krittika'},
+    # The TPU operator latency models are data files inside the package
+    package_data={'scalesim.latency_model': ['ml_model/*/*.npz']},
     include_package_data=False,                                 # The include_package_data argument controls whether non-code files are copied when your package is installed
     install_requires=["numpy","configparser","absl-py", "tqdm", "pandas", "setuptools", "matplotlib", "cython", "numba"],
     classifiers=[

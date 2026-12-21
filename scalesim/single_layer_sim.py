@@ -16,6 +16,7 @@ from scalesim.compute.systolic_compute_os import systolic_compute_os
 from scalesim.compute.systolic_compute_ws import systolic_compute_ws
 from scalesim.compute.systolic_compute_is import systolic_compute_is
 from scalesim.memory.double_buffered_scratchpad_mem import double_buffered_scratchpad as mem_dbsp
+from scalesim.energy.accelergy_plugin import energymodel as energymodel
 
 class single_layer_sim:
     """
@@ -35,6 +36,7 @@ class single_layer_sim:
         self.op_mat_obj = opmat()
         self.compute_system = systolic_compute_os()
         self.memory_system = mem_dbsp()
+        self.energy = energymodel()
 
         self.verbose = True
 
@@ -101,6 +103,14 @@ class single_layer_sim:
         # Layout Modeling
         self.using_ifmap_custom_layout = True
         self.using_filter_custom_layout = True
+
+        # PE action counts (for Accelergy energy estimation)
+        self.ifmap_write_action_count = 0
+        self.ifmap_read_action_count = 0
+        self.filter_write_action_count = 0
+        self.filter_read_action_count = 0
+        self.ofmap_write_action_count = 0
+        self.ofmap_read_action_count = 0
 
     def set_params(self,
                    layer_id=0,
@@ -229,6 +239,10 @@ class single_layer_sim:
             filter_prefetch_mat = self.op_mat_obj.get_filter_prefetch_matrix_custom_layout()
     
         ifmap_demand_mat, filter_demand_mat, ofmap_demand_mat = self.compute_system.get_demand_matrices()
+
+        # 1.5 Get PE action counts for Accelergy energy estimation
+        self.ifmap_write_action_count, self.ifmap_read_action_count, self.filter_write_action_count, self.filter_read_action_count, \
+            self.ofmap_write_action_count, self.ofmap_read_action_count = self.compute_system.get_pe_action_count()
         #print('DEBUG: Compute operations done')
         # 2. Setup the memory system and run the demands through it to find any memory bottleneck and generate traces
 
@@ -248,9 +262,12 @@ class single_layer_sim:
             ofmap_backing_bw = 1
             estimate_bandwidth_mode = False
             if self.config.use_user_dram_bandwidth():
+                # The DRAM interface of all three operands runs at the user's Bandwidth. The
+                # [layout] SRAM bank bandwidths describe the on-chip SRAM lines instead, and
+                # are passed separately below.
                 bws = self.config.get_bandwidths_as_list()
-                ifmap_backing_bw = self.config.ifmap_sram_bank_bandwidth
-                filter_backing_bw = self.config.filter_sram_bank_bandwidth
+                ifmap_backing_bw = bws[0]
+                filter_backing_bw = bws[0]
                 ofmap_backing_bw = bws[0]
 
             else:
@@ -272,6 +289,8 @@ class single_layer_sim:
                     ifmap_backing_buf_bw=ifmap_backing_bw,
                     filter_backing_buf_bw=filter_backing_bw,
                     ofmap_backing_buf_bw=ofmap_backing_bw,
+                    ifmap_sram_bandwidth=self.config.ifmap_sram_bank_bandwidth,
+                    filter_sram_bandwidth=self.config.filter_sram_bank_bandwidth,
                     verbose=self.verbose,
                     ifmap_sram_bank_num=self.config.ifmap_sram_bank_num,
                     ifmap_sram_bank_port=self.config.ifmap_sram_bank_port,
@@ -295,6 +314,14 @@ class single_layer_sim:
                                                     ofmap_demand_mat)
 
         self.runs_ready = True
+
+    # Run the Accelergy energy model to generate REPEAT_CYCLE.csv
+    def run_energy_model(self, top_path):
+        self.energy.convert_to_accelergy_params(self.layer_id, self.memory_system, top_path,
+                                                sram_bank_size=self.config.sram_bank_size,
+                                                sram_row_size=self.config.sram_row_size,
+                                                dram_bank_size=self.config.dram_bank_size,
+                                                dram_row_size=self.config.dram_row_size)
 
     # This will write the traces
     def save_traces(self, top_path):
@@ -368,7 +395,8 @@ class single_layer_sim:
         self.ofmap_dram_start_cycle, self.ofmap_dram_stop_cycle, self.ofmap_dram_writes \
             = self.memory_system.get_ofmap_dram_details()
         
-        self.overall_cycles = int(self.ofmap_dram_stop_cycle - min(self.ifmap_dram_start_cycle,self.filter_dram_start_cycle))
+        # Number of cycles from the first DRAM read to the last DRAM write, both included
+        self.overall_cycles = int(self.ofmap_dram_stop_cycle - min(self.ifmap_dram_start_cycle,self.filter_dram_start_cycle)) + 1
         
         # BW calc for DRAM access
         self.avg_ifmap_dram_bw = self.ifmap_dram_reads / \
@@ -438,6 +466,8 @@ class single_layer_sim:
         items += [self.ifmap_dram_start_cycle, self.ifmap_dram_stop_cycle, self.ifmap_dram_reads]
         items += [self.filter_dram_start_cycle, self.filter_dram_stop_cycle, self.filter_dram_reads]
         items += [self.ofmap_dram_start_cycle, self.ofmap_dram_stop_cycle, self.ofmap_dram_writes]
+        items += [self.ifmap_write_action_count, self.ifmap_read_action_count, self.filter_write_action_count, self.filter_read_action_count, \
+            self.ofmap_write_action_count, self.ofmap_read_action_count]
 
         return items
 

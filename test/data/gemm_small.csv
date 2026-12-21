@@ -1,0 +1,3 @@
+Layer Name, M, N, K,
+gemm_a, 40, 12, 36,
+gemm_b, 9, 30, 50,

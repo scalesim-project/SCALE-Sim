@@ -1,0 +1,3 @@
+conv, 14, 14, 3, 3, 6, 16, 1
+gemm, 24, 16, 18
+activation, relu

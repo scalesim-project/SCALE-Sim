@@ -282,6 +282,12 @@ class write_buffer:
         if self.trace_matrix_empty:
             return
 
+        # 'cycle' is the last SRAM write. An earlier drain may still be running then, and the
+        # DRAM interface cannot carry two drains at once: wait for it to finish.
+        cycle = float(np.max(cycle))
+        if self.trace_valid and cycle <= self.drain_end_cycle:
+            cycle = float(self.drain_end_cycle) + 1
+
         while self.drain_buf_start_line_id < self.trace_matrix.shape[0]:
             self.drain_end_cycle = self.empty_drain_buf(empty_start_cycle=cycle)
             cycle = self.drain_end_cycle + 1

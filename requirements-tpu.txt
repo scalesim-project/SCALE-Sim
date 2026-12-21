@@ -1,0 +1,7 @@
+# Optional packages for StableHLO (.mlir) input (see test/README.md).
+# Install with: pip install -r requirements-tpu.txt
+#
+# The TPU latency models themselves need nothing beyond requirements.txt: the
+# per-operator models are NumPy files (scalesim/latency_model/ml_model/README.md).
+jax
+jaxlib

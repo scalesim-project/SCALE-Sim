@@ -53,7 +53,11 @@ class layouts(object):
             if first or row == '':
                 first = False
             else:
-                elems = row.split(',')[:-1]
+                # A row may end with a comma, as topology rows do, or not. (The last value
+                # of a row without one used to be dropped.)
+                elems = row.split(',')
+                if elems[-1].strip() == '':
+                    elems = elems[:-1]
                 # depth-wise convolution
                 if 'DP' in elems[0].strip():
                     for dp_layer in range(int(elems[5].strip())):

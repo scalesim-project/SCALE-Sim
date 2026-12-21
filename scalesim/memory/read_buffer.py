@@ -34,6 +34,7 @@ class read_buffer:
         # Backing interface properties
         self.backing_buffer = read_port()
         self.req_gen_bandwidth = 100            # words per cycle
+        self.sram_bandwidth = 100               # words per SRAM line (layout modeling)
 
         # Status of the buffer
         self.hashed_buffer = {}
@@ -66,7 +67,8 @@ class read_buffer:
     def set_params(self, backing_buf_obj,
                    total_size_bytes=1, word_size=1, active_buf_frac=0.9,
                    hit_latency=1, backing_buf_bw=1, num_bank=1, num_port=2,
-                   enable_layout_evaluation=False, use_ramulator_trace = False
+                   enable_layout_evaluation=False, use_ramulator_trace = False,
+                   sram_bandwidth=None
                    ):
         """
         Method to set the ifmap/filter double buffered memory simulation parameters for
@@ -86,14 +88,18 @@ class read_buffer:
         self.prefetch_buf_size = self.total_size_elems - self.active_buf_size
 
         self.backing_buffer = backing_buf_obj
-        self.req_gen_bandwidth = backing_buf_bw
+        self.req_gen_bandwidth = backing_buf_bw # words per cycle on the DRAM interface
 
         # Layout modeling
+        # sram_bandwidth is the number of words in one SRAM line, across all banks. It is kept
+        # separate from the DRAM bandwidth above; a caller that passes none gets one value for
+        # both, as before.
+        self.sram_bandwidth = backing_buf_bw if sram_bandwidth is None else sram_bandwidth
         self.num_bank = num_bank
         self.num_port = num_port # number of ports per bank
-        self.bw_per_bank = self.req_gen_bandwidth // self.num_bank # bandwidth per bank
+        self.bw_per_bank = self.sram_bandwidth // self.num_bank # bandwidth per bank
         self.enable_layout_evaluation = enable_layout_evaluation
-        assert self.bw_per_bank * self.num_bank == self.req_gen_bandwidth, f"overall bandwidth must be divisible by total number of banks, number of banks = {self.num_bank}, bandwidth of each as {self.bw_per_bank}, total bandwidth = {self.req_gen_bandwidth}"
+        assert self.bw_per_bank * self.num_bank == self.sram_bandwidth, f"overall SRAM bandwidth must be divisible by total number of banks, number of banks = {self.num_bank}, bandwidth of each as {self.bw_per_bank}, total SRAM bandwidth = {self.sram_bandwidth}"
 
         # Ramulator trace
         self.use_ramulator_trace = use_ramulator_trace
@@ -117,6 +123,7 @@ class read_buffer:
         # Backing interface properties
         self.backing_buffer = read_port()
         self.req_gen_bandwidth = 100  # words per cycle
+        self.sram_bandwidth = 100  # words per SRAM line (layout modeling)
 
         # Status of the buffer
         self.hashed_buffer = {}
@@ -177,7 +184,7 @@ class read_buffer:
         """
         elems_per_set = math.ceil(self.total_size_elems / 100)
         if self.enable_layout_evaluation:
-            elems_per_set = self.req_gen_bandwidth
+            elems_per_set = self.sram_bandwidth
         
         prefetch_rows = self.fetch_matrix.shape[0]
         prefetch_cols = self.fetch_matrix.shape[1]
@@ -440,7 +447,7 @@ class read_buffer:
 
         # 4. Update the variables
         #self.last_prefetch_cycle = int(response_cycles_arr[-1][0])
-        self.last_prefetch_cycle = int(max(response_cycles_arr))
+        self.last_prefetch_cycle = int(np.max(response_cycles_arr))
 
         # Update the trace matrix
         self.trace_matrix = np.column_stack((response_cycles_arr, prefetch_requests))

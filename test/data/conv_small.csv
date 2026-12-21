@@ -1,0 +1,4 @@
+Layer name, IFMAP Height, IFMAP Width, Filter Height, Filter Width, Channels, Num Filter, Strides,
+conv_a, 14, 14, 3, 3, 6, 10, 1,
+conv_b, 13, 13, 3, 3, 4, 7, 2,
+conv_c, 6, 6, 1, 1, 12, 9, 1,

@@ -9,7 +9,7 @@ from scalesim.scale_config import scale_config as cfg
 from scalesim.topology_utils import topologies as topo
 from scalesim.layout_utils import layouts as layout
 from scalesim.single_layer_sim import single_layer_sim as layer_sim
-from scalesim.linear_model.tpu import tpuv4_linear_model, tpuv5e_linear_model, tpuv6e_linear_model
+from scalesim.latency_model.linear_model.tpu import tpuv4_linear_model, tpuv6e_linear_model
 
 
 class simulator:
@@ -102,6 +102,12 @@ class simulator:
                 print('\nRunning Layer ' + str(layer_id))
 
             single_layer_obj.run()
+
+            # Generate REPEAT_CYCLE.csv for Accelergy energy estimation. The analysis walks
+            # every trace row and takes several times as long as the simulation itself, so it
+            # runs only for configs that set the Accelergy parameters (README_accelergy.md).
+            if self.conf.accelergy_params_set:
+                single_layer_obj.run_energy_model(self.top_path)
 
             if self.verbose:
                 comp_items = single_layer_obj.get_compute_report_items()
@@ -199,7 +205,8 @@ class simulator:
         header += 'SRAM OFMAP Start Cycle, SRAM OFMAP Stop Cycle, SRAM OFMAP Writes, '
         header += 'DRAM IFMAP Start Cycle, DRAM IFMAP Stop Cycle, DRAM IFMAP Reads, '
         header += 'DRAM Filter Start Cycle, DRAM Filter Stop Cycle, DRAM Filter Reads, '
-        header += 'DRAM OFMAP Start Cycle, DRAM OFMAP Stop Cycle, DRAM OFMAP Writes,\n'
+        header += 'DRAM OFMAP Start Cycle, DRAM OFMAP Stop Cycle, DRAM OFMAP Writes, '
+        header += 'IFMAP Write Count, IFMAP Read Count, Filter Write Count, Filter Read Count, OFMAP Write Count, OFMAP Read Count,\n'
         detail_report.write(header)
 
         if self.conf.sparsity_support is True:
@@ -228,15 +235,23 @@ class simulator:
             # Get spatiotemporal dimensions for this layer
             dataflow = self.conf.get_dataflow()
             s_row, s_col, t_time = self.topo.get_spatiotemporal_dims(layer_id=lid, df=dataflow)
-            
-            
+
+            # GEMM dims (M,N,K) enable the TPUv4 roofline term; None for conv layers.
+            # get_transformed_mnk_dimensions() reports M as the total ofmap element
+            # count (ofmap_px * num_filters), i.e. inflated by N -- divide it back
+            # out to recover the true GEMM row count (matches bypass_compute).
+            M = N = K = None
+            try:
+                M_tot, N, K = self.topo.get_transformed_mnk_dimensions()[lid]
+                M = M_tot // N if N else M_tot
+            except Exception:
+                pass
+
             # Apply the appropriate linear model based on config
             if time_linear_model == 'TPUv4':
-                time_us = tpuv4_linear_model(total_cycles, s_row, s_col, t_time)
-            elif time_linear_model == 'TPUv5e':
-                time_us = tpuv5e_linear_model(total_cycles, s_row, s_col, t_time)
+                time_us = tpuv4_linear_model(total_cycles, s_row, s_col, t_time, M, N, K)
             elif time_linear_model == 'TPUv6e':
-                time_us = tpuv6e_linear_model(total_cycles, s_row, s_col, t_time)
+                time_us = tpuv6e_linear_model(total_cycles, s_row, s_col, t_time, M, N, K)
             else:
                 # Default: no conversion, just use cycles as time
                 time_us = total_cycles
@@ -280,7 +295,8 @@ class simulator:
 
         total_cycles = 0
         for layer_obj in self.single_layer_sim_object_list:
-            cycles_this_layer = int(layer_obj.get_compute_report_items[0])
+            # Item 1 is Total Cycles (compute and stall); item 0 also includes the prefetch
+            cycles_this_layer = int(layer_obj.get_compute_report_items()[1])
             total_cycles += cycles_this_layer
 
         return total_cycles

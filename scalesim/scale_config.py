@@ -62,6 +62,14 @@ class scale_config:
         
         # Time linear model parameter
         self.time_linear_model = 'None'
+
+        # Accelergy action-count parameters (see README_accelergy.md). Only configs written
+        # for the Accelergy flow set them; REPEAT_CYCLE.csv is produced only for those.
+        self.accelergy_params_set = False
+        self.sram_row_size = 5
+        self.sram_bank_size = 2
+        self.dram_row_size = 5
+        self.dram_bank_size = 2
     #
     def read_conf_file(self, conf_file_in):
         """
@@ -99,7 +107,7 @@ class scale_config:
         # Parse TimeLinearModel if present
         if config.has_option(section, 'TimeLinearModel'):
             self.time_linear_model = config.get(section, 'TimeLinearModel')
-            assert self.time_linear_model in ['None', 'TPUv4', 'TPUv5e', 'TPUv6e'], f"ERROR: Invalid time linear model '{self.time_linear_model}'. Must be one of: None, TPUv4, TPUv5e, TPUv6e"
+            assert self.time_linear_model in ['None', 'TPUv4', 'TPUv6e'], f"ERROR: Invalid time linear model '{self.time_linear_model}'. Must be one of: None, TPUv4, TPUv6e"
 
 
         # TODO Sarbartha: Should be bw
@@ -122,15 +130,35 @@ class scale_config:
         if config.has_option(section, 'WriteRequestBuffer'):
             self.req_buf_sz_wr = int(config.get(section, 'WriteRequestBuffer')) // div_factor
 
+        # Accelergy action-count parameters (optional)
+        accelergy_params = {'SRAM_row_size': 'sram_row_size', 'SRAM_bank_size': 'sram_bank_size',
+                            'DRAM_row_size': 'dram_row_size', 'DRAM_bank_size': 'dram_bank_size'}
+        for key, attribute in accelergy_params.items():
+            if config.has_option(section, key):
+                setattr(self, attribute, int(config.get(section, key)))
+                self.accelergy_params_set = True
+
+        # The [layout] section and each of its keys are optional (see README_layout.md).
+        # Without them there is no custom layout, and the SRAM bank settings, which only a
+        # custom layout uses, keep their defaults. Config files written before the layout
+        # feature have no such section.
         layout_section = 'layout'
-        self.using_ifmap_custom_layout = config.getboolean(layout_section, 'IfmapCustomLayout')
-        self.using_filter_custom_layout = config.getboolean(layout_section, 'FilterCustomLayout')
-        self.ifmap_sram_bank_bandwidth = int(config.get(layout_section, 'IfmapSRAMBankBandwidth'))
-        self.ifmap_sram_bank_num = int(config.get(layout_section, 'IfmapSRAMBankNum'))
-        self.ifmap_sram_bank_port = int(config.get(layout_section, 'IfmapSRAMBankPort'))
-        self.filter_sram_bank_bandwidth = int(config.get(layout_section, 'FilterSRAMBankBandwidth'))
-        self.filter_sram_bank_num = int(config.get(layout_section, 'FilterSRAMBankNum'))
-        self.filter_sram_bank_port = int(config.get(layout_section, 'FilterSRAMBankPort'))
+        self.using_ifmap_custom_layout = config.getboolean(
+            layout_section, 'IfmapCustomLayout', fallback=self.using_ifmap_custom_layout)
+        self.using_filter_custom_layout = config.getboolean(
+            layout_section, 'FilterCustomLayout', fallback=self.using_filter_custom_layout)
+        self.ifmap_sram_bank_bandwidth = config.getint(
+            layout_section, 'IfmapSRAMBankBandwidth', fallback=self.ifmap_sram_bank_bandwidth)
+        self.ifmap_sram_bank_num = config.getint(
+            layout_section, 'IfmapSRAMBankNum', fallback=self.ifmap_sram_bank_num)
+        self.ifmap_sram_bank_port = config.getint(
+            layout_section, 'IfmapSRAMBankPort', fallback=self.ifmap_sram_bank_port)
+        self.filter_sram_bank_bandwidth = config.getint(
+            layout_section, 'FilterSRAMBankBandwidth', fallback=self.filter_sram_bank_bandwidth)
+        self.filter_sram_bank_num = config.getint(
+            layout_section, 'FilterSRAMBankNum', fallback=self.filter_sram_bank_num)
+        self.filter_sram_bank_port = config.getint(
+            layout_section, 'FilterSRAMBankPort', fallback=self.filter_sram_bank_port)
         
         # Anand: ISSUE #2. Patch
         if self.use_user_bandwidth:

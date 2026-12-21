@@ -7,3 +7,6 @@ pandas
 cython
 setuptools
 matplotlib
+
+# Optional: reading StableHLO (.mlir) files needs jax and jaxlib.
+# Install them with: pip install -r requirements-tpu.txt

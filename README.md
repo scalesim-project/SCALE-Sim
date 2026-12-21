@@ -30,6 +30,7 @@ SCALE-Sim v3 includes several advanced features over v2:
 3. **Accelergy Integration**: Energy and power estimation capabilities
 4. **Layout Support**: Advanced memory layout configurations
 5. **Multi-core Support**: Support for multi-core simulations
+6. **TPU Latency Models and StableHLO Input** provide time estimates calibrated on TPUs for layers and other operators such as activations.
 
 ![scalesim v3 features](https://github.com/scalesim-project/SCALE-Sim/blob/main/documentation/resources/v3_overview.png "scalesim v3 features")
 
@@ -60,13 +61,19 @@ After installing SCALE-Sim, it can be run by using the ```scalesim.scale``` and 
 ### *Running from source*
 
 The above method uses the installed package for running the simulator.
-In cases where you would like to run directly from the source, the following command should be used instead.
+From the repository root, you can run directly from source without setting `PYTHONPATH`.
+
+```$ python3 scalesim/scale.py -c <config> -t <topology>```
+
+You can also set `PYTHONPATH` as follows.
 
 ```$ PYTHONPATH=$PYTHONPATH:<scale_sim_repo_root> python3 <scale_sim_repo_root>/scalesim/scale.py -c <path_to_config_file> -t <path_to_topology_file>```
 
 If you are running from sources for the first time and do not have all the dependencies installed, please install them first  using the following command.
 
 ```$ pip3 install -r <scale_sim_repo_root>/requirements.txt```
+
+You can also run `make` in the repository root to create a virtual environment in `venv/` with the dependencies and SCALE-Sim installed. Activate it with `source source_me.sh`.
 
 ## Tool inputs
 
@@ -79,8 +86,8 @@ The following shows a sample config file:
 
 ![sample config](./documentation/resources/config-file-example-new.png "sample config")
 
-The config file has three sections. The "*general*" section specifies the run name, which is user specific. The "*architecture_presets*" section describes the parameter of the systolic array hardware to simulate.
-The "*run_preset*" section specifies if the simulator should run with user specified bandwidth, or should it calculate the optimal bandwidth for stall free execution. It also allows specifying a `TimeLinearModel` parameter (e.g., `TPUv4`, `TPUv5e`, or `TPUv6e`) to convert compute cycles into time estimations using hardware-specific linear models.
+The config file has three main sections. The "*general*" section specifies the run name, which is user specific. The "*architecture_presets*" section describes the parameter of the systolic array hardware to simulate.
+The "*run_presets*" section specifies if the simulator should run with user specified bandwidth, or should it calculate the optimal bandwidth for stall free execution. Set `TimeLinearModel` to `TPUv4` or `TPUv6e` to convert compute cycles into time estimates using hardware-specific linear models, or to `None` to disable the conversion.
 
 The detailed documentation for the config file could be found **here (TBD)**
 
@@ -106,10 +113,10 @@ Here is an example output dumped to stdout when running Yolo Tiny (whose configu
 Also, the simulator generates read write traces and summary logs at ```<run_dir>/../scalesim_outputs/```. The user can also provide a custom location using ```-p <custom_output_directory>``` when using `scalesim.py` file.
 There are four summary logs:
 
-* COMPUTE_REPORT.csv: Layer wise logs for compute cycles, stalls, utilization percentages etc.
+* COMPUTE_REPORT.csv: Layer wise logs for compute cycles, stalls, utilization percentages etc. `Total Cycles` now gives the number of cycles for the layer. In 3.0.0 it gave the index of the last cycle, one less than the cycle count.
 * BANDWIDTH_REPORT.csv: Layer wise information about average and maximum bandwidths for each operand when accessing SRAM and DRAM
 * DETAILED_ACCESS_REPORT.csv: Layer wise information about number of accesses and access cycles for each operand for SRAM and DRAM.
-* TIME_REPORT.csv: Layer wise time estimations in microseconds, calculated using the configured linear model (TPUv4, TPUv5e, or TPUv6e) based on compute cycles and spatiotemporal dimensions.
+* TIME_REPORT.csv: Layer wise time estimations in microseconds, calculated using the configured linear model (TPUv4 or TPUv6e) based on compute cycles and spatiotemporal dimensions.
 
 In addition cycle accurate SRAM/DRAM access logs are also dumped and could be accesses at ```<outputs_dir>/<run_name>/``` eg `<run_dir>/../scalesim_outputs/<run_name>`
 
@@ -117,7 +124,9 @@ In addition cycle accurate SRAM/DRAM access logs are also dumped and could be ac
 
 ### *Using Multi-core feature*
 
-SCALE-Sim v3 introduces **multi-core simulation capabilities** to address the limitations of its predecessor, SCALE-Sim v2, which could only model single-core systolic arrays. This feature allows comprehensive modeling of modern AI accelerators equipped with multiple tensor cores, enabling researchers to simulate advanced workloads and optimize performance. For detailed setup and usage instructions, refer to the ```multi-core/README.md``` file.
+SCALE-Sim v3 introduces **multi-core simulation capabilities** to address the limitations of its predecessor, SCALE-Sim v2, which could only model single-core systolic arrays. This feature allows comprehensive modeling of modern AI accelerators equipped with multiple tensor cores, enabling researchers to simulate advanced workloads and optimize performance.
+
+The multi-core simulator (Krittika) is now in `multi-core/` in this repository. Running `pip3 install -e .` in the repository root installs both `scalesim` and `krittika`. Launch the simulator with `python3 -m krittika`. Activation layers (`relu`, `tanh`, `batch_norm`, `softmax`) run on vector cores. For detailed setup and usage instructions, refer to [multi-core/README.md](multi-core/README.md).
 
 ### *Using Sparsity feature*
 
@@ -141,18 +150,32 @@ For detailed setup and usage instructions, refer to the ```README_ramulator.md``
 
 ### *Using Accelergy feature*
 
-SCALE-Sim v3 integrates with Accelergy for energy and power estimation. This feature allows:
+SCALE-Sim v3 integrates with Accelergy for energy and power estimation. The Accelergy flow is now in the main branch. This feature allows:
 - Energy estimation of systolic array architectures
 - Power analysis
 - Integration with CACTI and Aladdin plugins for accurate estimation
 
-For setup and usage instructions, refer to the ```README_accelergy.md``` file.
+For setup and usage instructions, refer to [README_accelergy.md](README_accelergy.md).
+
+### *Using TPU latency models and StableHLO input*
+
+SCALE-Sim converts compute cycles into time using latency models calibrated on TPUs. Select the model with `TimeLinearModel` in `[run_presets]`. The latency models need no extra packages.
+
+You can pass a StableHLO (`.mlir`) file as the topology. Reading these files requires `jax` and `jaxlib`, which you can install with `pip3 install -r requirements-tpu.txt`.
+
+```bash
+python3 -m scalesim.scale -c configs/tpuv4.cfg -t topologies/stablehlo/mixed_ops_example.mlir -p <output dir>
+```
+
+SCALE-Sim simulates convolutions and matrix multiplications and uses per-operator latency models for other operators such as activations. The report lists operators without a model, such as pooling (`reduce_window`), and counts their time as 0.
+
+For details, see [topologies/stablehlo/README.md](topologies/stablehlo/README.md) and [scalesim/latency_model/linear_model/README.md](scalesim/latency_model/linear_model/README.md).
 
 ### *Using Layout feature*
 
 SCALE-Sim v3 supports advanced memory layout configurations for on-chip buffers. The layout feature enables:
 
-- **Custom Data Organization**: Specify different data layouts for ifmap, filter, and ofmap tensors
+- **Custom Data Organization**: Specify different data layouts for ifmap and filter tensors
 - **Bank Conflict Evaluation**: Model realistic memory access patterns and bank conflicts
 - **Multi-bank Support**: Configure number of memory banks and ports per bank
 - **Layout Specification**: Define layouts through three key parameters:
@@ -160,12 +183,16 @@ SCALE-Sim v3 supports advanced memory layout configurations for on-chip buffers.
   - `intraline_order`: Controls dimension ordering within a line
   - `interline_order`: Controls dimension ordering across lines
 
-Layout configurations can be specified in the architecture configuration file using parameters like:
-- `OnChipMemoryBanks`: Total number of on-chip memory banks
-- `OnChipMemoryBankPorts`: Number of ports per bank
-- `IfmapCustomLayout`/`FilterCustomLayout`: Enable custom layouts for tensors
+Use the `[layout]` section of the config file to configure the on-chip SRAM buffers.
 
-For detailed information about layout features and usage, refer to the documentation in the ```README_layout.md``` file.
+- `IfmapCustomLayout` / `FilterCustomLayout` enable custom layouts in `USER` bandwidth mode.
+- `IfmapSRAMBankNum` / `FilterSRAMBankNum` set the number of banks.
+- `IfmapSRAMBankPort` / `FilterSRAMBankPort` set the number of ports per bank.
+- `IfmapSRAMBankBandwidth` / `FilterSRAMBankBandwidth` set the number of words in one SRAM line across all banks. This must be a multiple of the number of banks.
+
+`Bandwidth` in `[architecture_presets]` sets the DRAM bandwidth for every operand. Pass the layout CSV file with `-l`. It contains one row per layer in the order of the topology file.
+
+For detailed information about layout features and usage, refer to [README_layout.md](README_layout.md).
 
 ## Detailed Documentation
 
@@ -227,7 +254,7 @@ email, or any other method with the owners of this repository before making a ch
 2. Update the documentation in the documentation/-folder with details of changes to the interface, this includes new environment
    variables, exposed ports, useful file locations and container parameters.
 3. Add a tutorial how to use your new feature in form of a jupyter notebook to the documentation, as well. This makes sure that others can use your code!
-4. Add test cases to our unit test system for your contribution.
+4. Add test cases to our unit test system for your contribution. See [test/README.md](test/README.md).
 5. Increase the version numbers in any example's files and the README.md to the new version that this
    Pull Request would represent. The versioning scheme we use is [SemVer](http://semver.org/). Add your changes to the CHANGELOG.md. Address the issue numbers that you are solving.
 6. You may merge the Pull Request in once you have the sign-off of two other developers, or if you

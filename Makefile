@@ -11,6 +11,7 @@ ${venvdir}: requirements.txt
 	${venvdir}/bin/pip install  --upgrade pip
 	${venvdir}/bin/pip install setuptools wheel
 	${venvdir}/bin/pip install  -Ur requirements.txt
+	${venvdir}/bin/pip install -e .
 	touch ${venvdir}/bin/activate
 	chmod +x ${venvdir}/bin/activate
 	touch source_me.sh
@@ -19,7 +20,6 @@ ${venvdir}: requirements.txt
 # Clean Python and Emacs backup and cache files
 clean:
 	find . -name '*.pyc' -delete
-	find . -name '*.yaml' -delete
 	find . -name '*~' -delete
 	find . -name '__pycache__' -type d | xargs rm -rf
 	find . -name '.ipynb_checkpoints' -type d | xargs rm -rf
