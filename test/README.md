@@ -27,6 +27,7 @@ Plain `pytest` also works (one process). To run part of the suite, use
 | `test_harness.py` | The comparison code itself: it must fail when outputs differ or are missing. |
 | `test_read_buffer_stall_accounting.py` | Unit test for the read buffer's stall accounting. |
 | `test_utilities.py` | The report loader, `get_total_cycles()` and whether every file in `configs/` loads. |
+| `test_ofmap_bandwidth.py` | The OFMAP DRAM bandwidth estimate in `CALC` mode. |
 | `test_ramulator_trace.py` | Reads with a Ramulator latency trace. |
 | `test_tpu_latency.py` | Bypass mode, StableHLO input and the operator latency models. |
 | `test_multicore.py` | The multi-core simulator. |
@@ -42,6 +43,7 @@ The general rules in `test_invariants.py`:
 - in USER mode, no operand moves more than `Bandwidth` words per cycle to or from DRAM;
 - without a custom layout, the `[layout]` SRAM bank settings change nothing;
 - the reports agree with each other, and SRAM traces agree with the access counts;
+- the OFMAP words written to SRAM are the words written to DRAM;
 - trace cycles never go back;
 - each layer gives the same results when simulated alone (with a custom layout: with its
   own row of the layout file);

@@ -114,7 +114,7 @@ Also, the simulator generates read write traces and summary logs at ```<run_dir>
 There are four summary logs:
 
 * COMPUTE_REPORT.csv: Layer wise logs for compute cycles, stalls, utilization percentages etc. `Total Cycles` now gives the number of cycles for the layer. In 3.0.0 it gave the index of the last cycle, one less than the cycle count.
-* BANDWIDTH_REPORT.csv: Layer wise information about average and maximum bandwidths for each operand when accessing SRAM and DRAM
+* BANDWIDTH_REPORT.csv: Layer wise information about average and maximum bandwidths for each operand when accessing SRAM and DRAM. In `CALC` mode, `Avg OFMAP DRAM BW` is the smallest OFMAP DRAM bandwidth at which the layer runs without stalls, while in `USER` mode it is the average over the DRAM writes.
 * DETAILED_ACCESS_REPORT.csv: Layer wise information about number of accesses and access cycles for each operand for SRAM and DRAM.
 * TIME_REPORT.csv: Layer wise time estimations in microseconds, calculated using the configured linear model (TPUv4 or TPUv6e) based on compute cycles and spatiotemporal dimensions.
 
