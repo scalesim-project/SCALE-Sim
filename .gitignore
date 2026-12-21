@@ -35,3 +35,6 @@ sparsity_outputs/
 sim-outputs/
 failed-outputs/
 junit.xml
+
+# Topology files written by scalesim.torch_to_topo (its default output folder)
+topologies/custom/
