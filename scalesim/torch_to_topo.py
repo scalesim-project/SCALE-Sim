@@ -1,8 +1,13 @@
 """
 Create a SCALE-Sim topology file from a PyTorch model.
 
+To simulate a model in one step, give it to the simulator, which uses this module:
+
+    python3 -m scalesim.scale -m resnet18 -c configs/scale.cfg
+
+To write the topology file only:
+
     python3 -m scalesim.torch_to_topo -m resnet18 -p topologies/custom -f resnet18.csv
-    python3 -m scalesim.scale -t topologies/custom/resnet18.csv -c configs/scale.cfg
 
 or, from Python, for any torch.nn.Module:
 

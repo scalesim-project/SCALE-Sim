@@ -27,6 +27,39 @@ except ImportError:
         return topology_file, inp_type, False
 
 
+DEFAULT_TOPOLOGY = "./topologies/conv_nets/test.csv"
+
+
+def topology_from_pytorch_model(model_spec, input_size, logpath):
+    """
+    Write the topology file of a PyTorch model into the log dir and return its path.
+
+    PyTorch is imported here only, so that every other run works without it. See
+    scalesim/torch_to_topo.py for what `model_spec` can be and how a model becomes rows.
+    """
+    from scalesim import torch_to_topo  # pylint: disable=import-outside-toplevel
+    try:
+        size = tuple(int(dim) for dim in input_size.split(','))
+    except ValueError:
+        print(f"ERROR: --input-size takes whole numbers separated by commas, not "
+              f"'{input_size}'", file=sys.stderr)
+        sys.exit(1)
+
+    file_name = model_spec.replace(':', '_').replace('.', '_') + '_topology.csv'
+    target = os.path.join(logpath, file_name)
+    try:
+        model = torch_to_topo.load_model(model_spec)
+        count, not_converted = torch_to_topo.write_topology(model, target, input_size=size)
+    except (ImportError, ValueError, TypeError, AttributeError) as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        sys.exit(1)
+
+    print(f"PyTorch model '{model_spec}': wrote {count} layers to {target}")
+    for kind, number in sorted(not_converted.items()):
+        print(f"Not converted: {number} x {kind} (the topology format cannot express it)")
+    return target
+
+
 def main(argv=None):
     """Run SCALE-Sim from the command line (argv defaults to sys.argv[1:])."""
     parser = argparse.ArgumentParser(
@@ -40,11 +73,28 @@ Examples:
 
   # Simulate from StableHLO MLIR file (auto-converts and predicts non-compute latencies)
   python3 -m scalesim.scale -t model.mlir -c config.cfg
+
+  # Simulate a PyTorch model: a torchvision model by name, or your own as package.module:name
+  python3 -m scalesim.scale -m resnet18 -c config.cfg
 """
     )
     parser.add_argument('-t', metavar='Topology file', type=str,
-                        default="./topologies/conv_nets/test.csv",
-                        help="Path to the topology file (.csv or .mlir)"
+                        default=None,
+                        help="Path to the topology file (.csv or .mlir) "
+                             f"(default: {DEFAULT_TOPOLOGY})"
+                        )
+    parser.add_argument('-m', '--model', metavar='PyTorch model', type=str,
+                        default='',
+                        help="Simulate a PyTorch model in place of a topology file: a "
+                             "torchvision model name (for example resnet18), or "
+                             "package.module:name for your own torch.nn.Module. Its "
+                             "topology file is written to the log dir. Needs PyTorch "
+                             "(pip install -r requirements-torch.txt)"
+                        )
+    parser.add_argument('--input-size', metavar='C,H,W', type=str,
+                        default='3,224,224',
+                        help="With -m: shape of one input of the model, without the batch "
+                             "dimension (default: 3,224,224)"
                         )
     parser.add_argument('-l', metavar='Layout file', type=str,
                         default="./layouts/conv_nets/test.csv",
@@ -73,13 +123,20 @@ Examples:
                         )
 
     args = parser.parse_args(argv)
-    topology = args.t
+    if args.model and args.t is not None:
+        parser.error("give a topology file (-t) or a PyTorch model (-m), not both")
+    topology = args.t if args.t is not None else DEFAULT_TOPOLOGY
     layout = args.l
     config = args.c
     logpath = args.p
     inp_type = args.i.lower()
     save_trace = args.s
     bypass_compute = args.bypass
+
+    if args.model:
+        # One step: write the model's topology file, then simulate it
+        topology = topology_from_pytorch_model(args.model, args.input_size, logpath)
+        inp_type = 'conv'
 
     # Convert MLIR file if needed (automatically handles non-compute operations)
     topology, inp_type, was_converted = convert_mlir_if_needed(

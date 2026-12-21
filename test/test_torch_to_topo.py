@@ -439,6 +439,71 @@ def test_unknown_model_name_is_an_error(tmp_path):
     assert "'not_a_model' is not a torchvision model" in completed.stderr
 
 
+# ---- One command: scalesim.scale -m <model> --------------------------------------------------
+
+def run_simulator(arguments, cwd):
+    return subprocess.run([sys.executable, "-m", "scalesim.scale", *arguments], cwd=cwd,
+                          capture_output=True, text=True, timeout=900, check=False,
+                          env={**os.environ, "PYTHONPATH": str(harness.REPO_ROOT),
+                               "TQDM_DISABLE": "1"})
+
+
+def test_simulator_runs_your_own_model_in_one_command(tmp_path):
+    """python3 -m scalesim.scale -m package.module:name converts the model and simulates it.
+
+    The topology file is written to the log dir, next to the run's reports.
+    """
+    need("torch")
+    (tmp_path / "my_models.py").write_text(
+        "from torch import nn\n\n\n"
+        "class Tiny(nn.Module):\n"
+        "    def __init__(self):\n"
+        "        super().__init__()\n"
+        "        self.conv = nn.Conv2d(3, 4, 3, padding=1)\n"
+        "        self.fc = nn.Linear(4 * 8 * 8, 5)\n\n"
+        "    def forward(self, x):\n"
+        "        return self.fc(self.conv(x).flatten(1))\n")
+    config = tmp_path / "run.cfg"
+    config.write_text((harness.REPO_ROOT / "test/data/base.cfg").read_text()
+                      .replace("run_name = base", "run_name = one_command"))
+    completed = run_simulator(["-m", "my_models:Tiny", "--input-size", "3,8,8",
+                               "-c", str(config), "-p", "out"], tmp_path)
+    assert completed.returncode == 0, completed.stderr[-2000:]
+    assert "PyTorch model 'my_models:Tiny': wrote 2 layers to" in completed.stdout
+    assert scalesim_layers(tmp_path / "out" / "my_models_Tiny_topology.csv") == [
+        ("conv", 8, 8, 8 * 8 * 3 * 3 * 3 * 4), ("fc", 1, 1, 256 * 5)]
+    compute = harness.read_report(tmp_path / "out" / "one_command" / "COMPUTE_REPORT.csv")
+    assert len(compute.rows) == 2
+
+
+def test_simulator_runs_a_torchvision_model_by_name(tmp_path):
+    """python3 -m scalesim.scale -m resnet18 simulates all 21 layers (here in bypass mode,
+    which is quick)."""
+    need("torch", "torchvision")
+    completed = run_simulator(["-m", "resnet18", "-b", "-p", str(tmp_path / "out"),
+                               "-c", str(harness.REPO_ROOT / "configs/scale.cfg")], tmp_path)
+    assert completed.returncode == 0, completed.stderr[-2000:]
+    assert "PyTorch model 'resnet18': wrote 21 layers to" in completed.stdout
+    reports = list((tmp_path / "out").glob("*/COMPUTE_REPORT.csv"))
+    assert len(reports) == 1 and len(harness.read_report(reports[0]).rows) == 21
+
+
+def test_a_model_and_a_topology_file_together_are_rejected(tmp_path):
+    completed = run_simulator(["-m", "resnet18", "-t", "some.csv"], tmp_path)
+    assert completed.returncode == 2
+    assert "give a topology file (-t) or a PyTorch model (-m), not both" in completed.stderr
+
+
+def test_simulator_without_pytorch_gives_install_instructions(monkeypatch, capsys, tmp_path):
+    """-m without PyTorch says what to install. (Runs without PyTorch as well.)"""
+    from scalesim import scale
+    monkeypatch.setitem(sys.modules, "torch", None)   # makes "import torch" fail
+    with pytest.raises(SystemExit) as stopped:
+        scale.main(["-m", "resnet18", "-p", str(tmp_path)])
+    assert stopped.value.code == 1
+    assert "pip install -r requirements-torch.txt" in capsys.readouterr().err
+
+
 def test_missing_pytorch_gives_install_instructions(monkeypatch, capsys):
     """Without PyTorch the tool says what to install. (Runs without PyTorch as well.)"""
     monkeypatch.setitem(sys.modules, "torch", None)   # makes "import torch" fail
