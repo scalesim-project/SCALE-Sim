@@ -296,6 +296,10 @@ def test_reports_agree_with_each_other(case, result):
                    row[sram_col] / total)
         for operand, name, access in (("IFMAP", "IFMAP", "Reads"), ("FILTER", "Filter", "Reads"),
                                       ("OFMAP", "OFMAP", "Writes")):
+            if operand == "OFMAP" and case.bandwidth_mode == "CALC":
+                # In CALC mode this column is the estimate of the bandwidth the layer needs,
+                # not an average over the drains (checked in test_ofmap_bandwidth.py)
+                continue
             start, stop = row[f"DRAM {name} Start Cycle"], row[f"DRAM {name} Stop Cycle"]
             expect(layer, f"Avg {operand} DRAM BW", row[f"Avg {operand} DRAM BW"],
                    row[f"DRAM {name} {access}"] / (stop - start + 1))
@@ -338,6 +342,21 @@ def test_sram_traces_match_reported_accesses(case, result):
     check(problems["read"], "SRAM read traces disagree with the report")
     check(problems["write"], "The SRAM write trace disagrees with the report", case,
           known_bug="ofmap_sram_trace_count")
+
+
+@pytest.mark.parametrize("case", INVARIANT_CASES, ids=_ids(INVARIANT_CASES))
+def test_every_ofmap_word_goes_to_dram_once(case, result):  # pylint: disable=unused-argument
+    """The OFMAP words written to SRAM are the words written to DRAM, each once."""
+    problems = []
+    for folder in result.layer_dirs():
+        sram = harness.load_trace(folder / "OFMAP_SRAM_TRACE.csv")
+        dram = harness.load_trace(folder / "OFMAP_DRAM_TRACE.csv")
+        sram_words = np.sort(sram[:, 1:][sram[:, 1:] != -1])
+        dram_words = np.sort(dram[:, 1:][dram[:, 1:] != -1])
+        if not np.array_equal(sram_words, dram_words):
+            problems.append(f"{folder.name}: {sram_words.size:,} words written to SRAM, "
+                            f"{dram_words.size:,} to DRAM, or not the same addresses")
+    check(problems, "The OFMAP DRAM trace does not hold the words of the OFMAP SRAM trace")
 
 
 @pytest.mark.parametrize("case", INVARIANT_CASES, ids=_ids(INVARIANT_CASES))

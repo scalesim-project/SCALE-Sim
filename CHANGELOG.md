@@ -10,6 +10,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixes
 
+- In `CALC` mode, SCALE-Sim now estimates the OFMAP DRAM bandwidth each layer needs to run without stalls. `Avg OFMAP DRAM BW` reports this estimate. Previously it reported one array row per cycle for every layer (#107, reported by @Oliverwang11). `USER` mode is unchanged.
 - `load_layer_params_from_list` no longer drops the first value (the IFMAP height) when you pass a layer as a list of values (#40, reported by @AnandS09).
 
 ## [Released]

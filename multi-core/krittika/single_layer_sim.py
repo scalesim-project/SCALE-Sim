@@ -341,6 +341,10 @@ class SingleLayerSim:
             avg_ifmap_dram_bw = ifmap_dram_reads / (ifmap_dram_stop_cycle - ifmap_dram_start_cycle + 1)
             avg_filter_dram_bw = filter_dram_reads / (filter_dram_stop_cycle - filter_dram_start_cycle + 1)
             avg_ofmap_dram_bw = ofmap_dram_writes / (ofmap_dram_stop_cycle - ofmap_dram_start_cycle + 1)
+            if self.config_obj.get_bandwidth_use_mode() == 'CALC':
+                # CALC mode reports what the core needs, as scalesim does: the smallest OFMAP
+                # DRAM bandwidth at which its writes do not stall the array
+                avg_ofmap_dram_bw = memory_system.get_ofmap_dram_bw_estimate()
 
             self.avg_ifmap_dram_bw_list += [avg_ifmap_dram_bw]
             self.avg_filter_dram_bw_list += [avg_filter_dram_bw]

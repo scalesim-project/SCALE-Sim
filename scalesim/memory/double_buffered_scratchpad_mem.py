@@ -14,6 +14,7 @@ from scalesim.memory.read_buffer import read_buffer as rdbuf
 from scalesim.memory.read_buffer_estimate_bw import ReadBufferEstimateBw as rdbuf_est
 from scalesim.memory.read_port import read_port as rdport
 from scalesim.memory.write_buffer import write_buffer as wrbuf
+from scalesim.memory.write_buffer_estimate_bw import WriteBufferEstimateBw as wrbuf_est
 from scalesim.memory.write_port import write_port as wrport
 
 class double_buffered_scratchpad:
@@ -106,6 +107,10 @@ class double_buffered_scratchpad:
         if self.estimate_bandwidth_mode:
             self.ifmap_buf = rdbuf_est()
             self.filter_buf = rdbuf_est()
+            # The OFMAP buffer of this mode estimates its DRAM bandwidth as well. It takes
+            # the same parameters as the USER mode buffer (set below); ofmap_backing_buf_bw
+            # is its default bandwidth.
+            self.ofmap_buf = wrbuf_est()
 
             self.ifmap_buf.set_params(backing_buf_obj=self.ifmap_port,
                                       total_size_bytes=ifmap_buf_size_bytes,
@@ -234,6 +239,16 @@ class double_buffered_scratchpad:
         return out_cycles_arr_np
 
     #
+    def get_ofmap_dram_bw_estimate(self):
+        """
+        Method to get the estimate of the OFMAP DRAM bandwidth in estimate bandwidth mode:
+        the smallest bandwidth, in words per cycle, at which the OFMAP writes of the layer
+        do not stall the array.
+        """
+        assert self.estimate_bandwidth_mode, 'Only available in estimate bandwidth mode'
+        return self.ofmap_buf.get_estimated_bandwidth()
+
+    #
     def service_memory_requests(self, ifmap_demand_mat, filter_demand_mat, ofmap_demand_mat):
         """
         Method to run the memory simulation of ifmap, filter and ofmap SRAMs together and generate
@@ -252,6 +267,10 @@ class double_buffered_scratchpad:
         ifmap_serviced_cycles = []
         filter_serviced_cycles = []
         ofmap_serviced_cycles = []
+
+        if self.estimate_bandwidth_mode:
+            # Smallest OFMAP DRAM bandwidth at which this layer's writes do not stall
+            self.ofmap_buf.estimate_bandwidth(ofmap_demand_mat)
 
         pbar_disable = not self.verbose
         for i in tqdm(range(ofmap_lines), disable=pbar_disable):
