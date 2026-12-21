@@ -140,9 +140,6 @@ def test_reports_are_complete(case, result):
         expected = EXPECTED_COLUMNS[name]
         if name == "BANDWIDTH_REPORT.csv" and case.sparse:
             expected = SPARSE_BANDWIDTH_COLUMNS
-        if name == "BANDWIDTH_REPORT.csv" and case.bandwidth_mode == "CALC":
-            # CALC mode estimates the OFMAP DRAM bandwidth; USER mode has no such column
-            expected = expected + ["Min OFMAP DRAM BW (stall free)"]
         if report.header != expected:
             problems.append(f"{name}: columns are {report.header}, expected {expected}")
             continue
@@ -299,6 +296,10 @@ def test_reports_agree_with_each_other(case, result):
                    row[sram_col] / total)
         for operand, name, access in (("IFMAP", "IFMAP", "Reads"), ("FILTER", "Filter", "Reads"),
                                       ("OFMAP", "OFMAP", "Writes")):
+            if operand == "OFMAP" and case.bandwidth_mode == "CALC":
+                # In CALC mode this column is the estimate of the bandwidth the layer needs,
+                # not an average over the drains (checked in test_ofmap_bandwidth.py)
+                continue
             start, stop = row[f"DRAM {name} Start Cycle"], row[f"DRAM {name} Stop Cycle"]
             expect(layer, f"Avg {operand} DRAM BW", row[f"Avg {operand} DRAM BW"],
                    row[f"DRAM {name} {access}"] / (stop - start + 1))

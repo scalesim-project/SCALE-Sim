@@ -403,6 +403,13 @@ class single_layer_sim:
                                 (self.filter_dram_stop_cycle - self.filter_dram_start_cycle + 1)
         self.avg_ofmap_dram_bw = self.ofmap_dram_writes / \
                                 (self.ofmap_dram_stop_cycle - self.ofmap_dram_start_cycle + 1)
+        if not self.config.use_user_dram_bandwidth():
+            # Estimate bandwidth (CALC) mode reports the bandwidth a layer needs. For the
+            # OFMAP that is the smallest DRAM bandwidth at which its writes do not stall the
+            # array (issue #107), not the average over the drains: most of the OFMAP can
+            # leave after the layer, at the default bandwidth, which says nothing about
+            # what the layer needs.
+            self.avg_ofmap_dram_bw = self.memory_system.get_ofmap_dram_bw_estimate()
 
         self.report_items_ready = True
 

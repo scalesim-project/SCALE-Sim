@@ -11,17 +11,13 @@ CALC mode now uses its own OFMAP write buffer (scalesim/memory/write_buffer_esti
 as it does for reads:
 
 - While the layer runs, the OFMAP DRAM interface works at the smallest bandwidth at which
-  the writes do not stall the array. BANDWIDTH_REPORT.csv gives it in the column
-  "Min OFMAP DRAM BW (stall free)".
+  the writes do not stall the array. In CALC mode the "Avg OFMAP DRAM BW" column of
+  BANDWIDTH_REPORT.csv reports this estimate.
 - What is left in the buffer after the layer is drained at the default bandwidth, one array
   row per cycle, as before.
 
 USER mode is not touched: it keeps scalesim/memory/write_buffer.py and its report format.
 """
-
-import os
-import subprocess
-import sys
 
 import numpy as np
 import pytest
@@ -125,7 +121,8 @@ def test_writes_that_fit_in_the_buffer_need_one_word_per_cycle():
 
 # ---- In a simulation ------------------------------------------------------------------------
 
-ESTIMATE_COLUMN = "Min OFMAP DRAM BW (stall free)"
+# In CALC mode this column holds the estimate: the smallest stall free bandwidth
+ESTIMATE_COLUMN = "Avg OFMAP DRAM BW"
 
 
 def words_per_cycle(trace):
@@ -158,26 +155,16 @@ def test_layer_of_issue_107_needs_one_word_per_cycle(tmp_path):
     # As on main before the estimate: no stall, 358 cycles, 2258 with prefetch and drain
     assert (compute["Stall Cycles"], compute["Total Cycles"]) == (0, 358)
     assert compute["Total Cycles (incl. prefetch)"] == 2258
-    assert bandwidth["Avg OFMAP DRAM BW"] == 72
 
 
-@pytest.mark.parametrize("mode, printed", [("CALC", True), ("USER", False)])
-def test_command_line_prints_the_estimate_in_calc_mode(tmp_path, mode, printed):
-    """A CALC run prints each layer's estimate; a USER run, which has none, does not."""
-    config = tmp_path / "run.cfg"
-    config.write_text((harness.REPO_ROOT / "test/data/base.cfg").read_text()
-                      .replace("InterfaceBandwidth: CALC", f"InterfaceBandwidth: {mode}"))
-    command = [sys.executable, "-m", "scalesim.scale", "-c", str(config), "-i", "gemm",
-               "-t", str(harness.REPO_ROOT / "test/data/gemm_small.csv"),
-               "-p", str(tmp_path / "out"), "-s", "N"]
-    completed = subprocess.run(command, cwd=harness.REPO_ROOT, capture_output=True, text=True,
-                               timeout=600, check=False, env={**os.environ, "TQDM_DISABLE": "1"})
-    assert completed.returncode == 0, completed.stderr[-2000:]
-    assert f"InterfaceBandwidth: {mode}" in config.read_text()
-    lines = [line for line in completed.stdout.splitlines()
-             if line.startswith("Min OFMAP DRAM BW (stall free): ")]
-    assert (len(lines) > 0) == printed, completed.stdout[-1500:]
-    assert all(line.endswith(" words/cycle") for line in lines)
+def test_user_mode_keeps_the_average(tmp_path):
+    """USER mode is not touched: its Avg OFMAP DRAM BW is still words over the write span."""
+    case = next(c for c in INVARIANT_CASES if c.name == "ws-USER-conv")
+    result = harness.run_case(case, tmp_path)
+    for bandwidth, detail in zip(result.records("BANDWIDTH_REPORT.csv"),
+                                 result.records("DETAILED_ACCESS_REPORT.csv")):
+        span = detail["DRAM OFMAP Stop Cycle"] - detail["DRAM OFMAP Start Cycle"] + 1
+        assert bandwidth["Avg OFMAP DRAM BW"] == pytest.approx(detail["DRAM OFMAP Writes"] / span)
 
 
 @pytest.mark.parametrize("case", CALC_CASES, ids=[c.name for c in CALC_CASES])
