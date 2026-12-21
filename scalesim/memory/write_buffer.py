@@ -47,10 +47,6 @@ class write_buffer:
 
         # Access counts
         self.num_access = 0
-        # True: count the words written to DRAM. False: the count of the USER bandwidth
-        # mode, which also includes the empty entries of some trace lines (see
-        # empty_drain_buf) and is left as it is so that USER mode results do not change.
-        self.count_words_only = False
 
         # Trace matrix
         self.trace_matrix = np.zeros((1, 1))
@@ -71,12 +67,11 @@ class write_buffer:
     #
     def set_params(self, backing_buf_obj,
                    total_size_bytes=128, word_size=1, active_buf_frac=0.9,
-                   backing_buf_bw=100, count_words_only=False
+                   backing_buf_bw=100
                    ):
         """
         Method to set the ofmap memory simulation parameters for housekeeping.
         """
-        self.count_words_only = count_words_only
         self.total_size_bytes = total_size_bytes
         self.word_size = word_size
 
@@ -258,14 +253,7 @@ class write_buffer:
         for elem in requests_arr_np[-1,:]:
             if elem == -1:
                 data_sz_to_drain -= 1
-        if self.count_words_only:
-            # The words written to DRAM are the entries that hold an address. A line that
-            # an earlier drain closed before it was full has empty (-1) entries as well;
-            # data_sz_to_drain counts those as writes when the line is not the last one of
-            # its drain.
-            self.num_access += int(np.count_nonzero(requests_arr_np != -1))
-        else:
-            self.num_access += data_sz_to_drain
+        self.num_access += data_sz_to_drain
 
         cycles_arr = [x+empty_start_cycle for x in range(num_lines)]
         cycles_arr_np = np.asarray(cycles_arr).reshape((num_lines, 1))

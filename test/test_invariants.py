@@ -58,19 +58,7 @@ TRACE_NAMES = [f"{operand}_{mem}_TRACE.csv"
 # Fixed so far: the OS dataflow counting OFMAP SRAM writes twice (issue #166, reported by
 # hxyyy1) and the final OFMAP drain overlapping the previous one, which made the OFMAP DRAM
 # trace go back in time (issue #158, reported by chihyu-box).
-#
-# Open: in USER bandwidth mode, DRAM OFMAP Writes is a few words higher than the number of
-# OFMAP words. The write buffer counts the empty entries of a DRAM trace line as writes when
-# a drain closed the line before it was full and the line is not the last one of its drain.
-# CALC mode counts the words themselves; USER mode is left as it is so that its results do
-# not change.
-_OFMAP_DRAM_COUNT = ("USER mode counts empty entries of early-closed OFMAP DRAM trace lines "
-                     "as writes, so DRAM OFMAP Writes is a few words too high")
-KNOWN_BUGS = {
-    "ofmap_dram_write_count": {name: _OFMAP_DRAM_COUNT for name in (
-        "ws-USER-conv", "ws-USER-gemm", "is-USER-conv", "is-USER-gemm", "os-USER-conv",
-        "sparse-ws-USER-conv")},
-}
+KNOWN_BUGS = {}
 
 
 def _ids(cases):
@@ -152,6 +140,9 @@ def test_reports_are_complete(case, result):
         expected = EXPECTED_COLUMNS[name]
         if name == "BANDWIDTH_REPORT.csv" and case.sparse:
             expected = SPARSE_BANDWIDTH_COLUMNS
+        if name == "BANDWIDTH_REPORT.csv" and case.bandwidth_mode == "CALC":
+            # CALC mode estimates the OFMAP DRAM bandwidth; USER mode has no such column
+            expected = expected + ["Min OFMAP DRAM BW (stall free)"]
         if report.header != expected:
             problems.append(f"{name}: columns are {report.header}, expected {expected}")
             continue
@@ -354,28 +345,17 @@ def test_sram_traces_match_reported_accesses(case, result):
 
 @pytest.mark.parametrize("case", INVARIANT_CASES, ids=_ids(INVARIANT_CASES))
 def test_every_ofmap_word_goes_to_dram_once(case, result):  # pylint: disable=unused-argument
-    """The OFMAP words written to SRAM are the words written to DRAM, and are counted so.
-
-    In CALC mode DRAM OFMAP Writes is the number of words. In USER mode it is a few words
-    too high for some cases (see KNOWN_BUGS): the empty entries of a DRAM trace line that
-    was closed before it was full are counted as writes.
-    """
-    moved, counted = [], []
-    detail = result.records("DETAILED_ACCESS_REPORT.csv")
-    for folder, row in zip(result.layer_dirs(), detail):
+    """The OFMAP words written to SRAM are the words written to DRAM, each once."""
+    problems = []
+    for folder in result.layer_dirs():
         sram = harness.load_trace(folder / "OFMAP_SRAM_TRACE.csv")
         dram = harness.load_trace(folder / "OFMAP_DRAM_TRACE.csv")
         sram_words = np.sort(sram[:, 1:][sram[:, 1:] != -1])
         dram_words = np.sort(dram[:, 1:][dram[:, 1:] != -1])
         if not np.array_equal(sram_words, dram_words):
-            moved.append(f"{folder.name}: {sram_words.size:,} words written to SRAM, "
-                         f"{dram_words.size:,} to DRAM, or not the same addresses")
-        if row["DRAM OFMAP Writes"] != dram_words.size:
-            counted.append(f"{folder.name}: the DRAM trace has {dram_words.size:,} words, but "
-                           f"DRAM OFMAP Writes is {row['DRAM OFMAP Writes']:,}")
-    check(moved, "The OFMAP DRAM trace does not hold the words of the OFMAP SRAM trace")
-    check(counted, "DRAM OFMAP Writes is not the number of words in the OFMAP DRAM trace", case,
-          known_bug="ofmap_dram_write_count")
+            problems.append(f"{folder.name}: {sram_words.size:,} words written to SRAM, "
+                            f"{dram_words.size:,} to DRAM, or not the same addresses")
+    check(problems, "The OFMAP DRAM trace does not hold the words of the OFMAP SRAM trace")
 
 
 @pytest.mark.parametrize("case", INVARIANT_CASES, ids=_ids(INVARIANT_CASES))

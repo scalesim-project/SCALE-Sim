@@ -155,10 +155,8 @@ class simulator:
                 print('Average OFMAP DRAM BW: ' + "{:.3f}".format(avg_ofmap_dram_bw) + \
                       ' words/cycle')
                 if not self.conf.use_user_dram_bandwidth():
-                    # Estimate bandwidth (CALC) mode: the smallest bandwidth at which the
-                    # OFMAP writes of the layer do not stall the array (issue #107)
-                    print('Estimated OFMAP DRAM BW for stall free execution: ' + \
-                          str(single_layer_obj.memory_system.get_ofmap_dram_bandwidth()) + \
+                    print('Min OFMAP DRAM BW (stall free): ' + \
+                          str(single_layer_obj.memory_system.get_ofmap_dram_bw_estimate()) + \
                           ' words/cycle')
 
             if self.save_trace:
@@ -200,7 +198,14 @@ class simulator:
                       ' Avg OFMAP SRAM BW, ')
         else:
             header = 'LayerID, Avg IFMAP SRAM BW, Avg FILTER SRAM BW, Avg OFMAP SRAM BW, '
-        header += 'Avg IFMAP DRAM BW, Avg FILTER DRAM BW, Avg OFMAP DRAM BW,\n'
+        header += 'Avg IFMAP DRAM BW, Avg FILTER DRAM BW, Avg OFMAP DRAM BW,'
+        estimate_mode = not self.conf.use_user_dram_bandwidth()
+        if estimate_mode:
+            # Estimate bandwidth (CALC) mode only: the smallest OFMAP DRAM bandwidth at
+            # which the writes of the layer do not stall the array (issue #107). The
+            # report of the USER mode is unchanged.
+            header += ' Min OFMAP DRAM BW (stall free),'
+        header += '\n'
         bandwidth_report.write(header)
 
         detail_report_name = self.top_path + '/DETAILED_ACCESS_REPORT.csv'
@@ -266,6 +271,9 @@ class simulator:
             time_report.write(time_log)
 
             bandwidth_report_items_this_layer = single_layer_obj.get_bandwidth_report_items()
+            if estimate_mode:
+                bandwidth_report_items_this_layer = list(bandwidth_report_items_this_layer) + \
+                    [single_layer_obj.memory_system.get_ofmap_dram_bw_estimate()]
             log = str(lid) + ', '
             log += ', '.join([str(x) for x in bandwidth_report_items_this_layer])
             log += ',\n'
