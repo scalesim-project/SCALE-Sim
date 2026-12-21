@@ -2,6 +2,20 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixes
+- Every simulation crashed on NumPy 2.5 and later with "only 0-dimensional arrays can be
+  converted to Python scalars".
+
+### Testing and CI
+- Replaced the shell-script output diffs with a pytest suite (see test/README.md). Pull
+  requests now fail when a check fails, and each failure says which value or trace row
+  differs. The old scripts reported success even when the simulator crashed.
+- New general correctness checks on every dataflow, bandwidth mode and workload type,
+  plus sparsity, custom layout and the TPU time model.
+- Golden outputs are compared value by value; `pytest --update-golden` updates them.
+
 ## [Released]
 
 ## [3.0.0] - 2025-08-13

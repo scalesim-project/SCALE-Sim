@@ -1,0 +1,106 @@
+# Lint and test every pull request and every push to main/dev.
+# What the tests check and how to read a failure: test/README.md.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main, dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels its older, now outdated runs.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  TQDM_DISABLE: "1"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+      - name: Install SCALE-Sim and lint tools
+        run: python -m pip install -e . -r requirements-dev.txt
+      - name: Pylint (fails below 7.5/10)
+        run: python -m pylint --fail-under=7.5 scalesim/
+
+  test:
+    name: Tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # Oldest supported Python and newest; they also get different NumPy versions.
+        python-version: ["3.11", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+      - name: Install SCALE-Sim and test tools
+        run: python -m pip install -e . -r requirements-dev.txt
+      - name: Show package versions
+        run: python -m pip list
+      - name: Run tests
+        run: >-
+          python -m pytest -n auto --dist loadgroup
+          --keep-outputs failed-outputs
+          --junitxml=junit.xml
+      - name: Upload the outputs of failing cases
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: failed-outputs-python-${{ matrix.python-version }}
+          path: failed-outputs/
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Upload the JUnit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-python-${{ matrix.python-version }}
+          path: junit.xml
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # One stable check name that is green only if every job above is green.
+  # Mark "CI result" as a required status check for the main branch.
+  ci-result:
+    name: CI result
+    if: always()
+    needs: [lint, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check that lint and all tests passed
+        env:
+          LINT_RESULT: ${{ needs.lint.result }}
+          TEST_RESULT: ${{ needs.test.result }}
+        run: |
+          echo "Lint: $LINT_RESULT"
+          echo "Tests: $TEST_RESULT"
+          if [ "$LINT_RESULT" != "success" ] || [ "$TEST_RESULT" != "success" ]; then
+            echo "::error::CI failed. Open the failed job above to see which check failed and why."
+            exit 1
+          fi
