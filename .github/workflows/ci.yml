@@ -3,8 +3,8 @@
 #
 # Jobs: Lint, Tests (the core suite, which includes the multi-core simulator), and one job
 # for each feature that needs extra software: TPU latency (StableHLO input and operator
-# models), Ramulator and Accelergy. In a feature job a missing tool fails the tests instead
-# of skipping them (SCALESIM_REQUIRED_FEATURES).
+# models), PyTorch input, Ramulator and Accelergy. In a feature job a missing tool fails
+# the tests instead of skipping them (SCALESIM_REQUIRED_FEATURES).
 name: CI
 
 on:
@@ -110,6 +110,34 @@ jobs:
       - name: Run the TPU latency tests
         run: python -m pytest test/test_tpu_latency.py -n auto --dist loadgroup
 
+  torch:
+    name: PyTorch input
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SCALESIM_REQUIRED_FEATURES: torch
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+            requirements-torch.txt
+      - name: Install SCALE-Sim and test tools
+        run: python -m pip install -e . -r requirements-dev.txt
+      # The CPU build: the default build on Linux also downloads the GPU libraries, which
+      # the tests do not use.
+      - name: Install PyTorch and torchvision (CPU build)
+        run: >-
+          python -m pip install -r requirements-torch.txt
+          --index-url https://download.pytorch.org/whl/cpu
+          --extra-index-url https://pypi.org/simple
+      - name: Run the PyTorch input tests
+        run: python -m pytest test/test_torch_to_topo.py -n auto --dist loadgroup
+
   ramulator:
     name: Ramulator flow
     runs-on: ubuntu-latest
@@ -201,7 +229,7 @@ jobs:
   ci-result:
     name: CI result
     if: always()
-    needs: [lint, test, tpu, ramulator, accelergy, golden-files]
+    needs: [lint, test, tpu, torch, ramulator, accelergy, golden-files]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -210,6 +238,7 @@ jobs:
           LINT_RESULT: ${{ needs.lint.result }}
           TEST_RESULT: ${{ needs.test.result }}
           TPU_RESULT: ${{ needs.tpu.result }}
+          TORCH_RESULT: ${{ needs.torch.result }}
           RAMULATOR_RESULT: ${{ needs.ramulator.result }}
           ACCELERGY_RESULT: ${{ needs.accelergy.result }}
           GOLDEN_RESULT: ${{ needs.golden-files.result }}
@@ -217,10 +246,11 @@ jobs:
           echo "Lint: $LINT_RESULT"
           echo "Tests: $TEST_RESULT"
           echo "TPU latency: $TPU_RESULT"
+          echo "PyTorch input: $TORCH_RESULT"
           echo "Ramulator flow: $RAMULATOR_RESULT"
           echo "Accelergy flow: $ACCELERGY_RESULT"
           echo "Golden files: $GOLDEN_RESULT (skipped outside pull requests)"
-          for result in "$LINT_RESULT" "$TEST_RESULT" "$TPU_RESULT" "$RAMULATOR_RESULT" "$ACCELERGY_RESULT"; do
+          for result in "$LINT_RESULT" "$TEST_RESULT" "$TPU_RESULT" "$TORCH_RESULT" "$RAMULATOR_RESULT" "$ACCELERGY_RESULT"; do
             if [ "$result" != "success" ]; then
               echo "::error::CI failed. Open the failed job above to see which check failed and why."
               exit 1

@@ -1,10 +1,10 @@
 # SCALE-Sim tests
 
-CI runs these tests on every pull request (`.github/workflows/ci.yml`). The jobs are
-**Lint**, **Tests** (Python 3.11 and 3.14), **TPU latency (StableHLO)**, **Ramulator flow**,
-**Accelergy flow**, **Golden files** and **CI result**. The **CI result** check on the
-pull request is green only if every other job passed. When it is red, each failure says
-what went wrong (see [Reading a failure](#reading-a-failure)).
+On every pull request, the CI workflow (`.github/workflows/ci.yml`) runs
+**Lint**, **Tests** (Python 3.11 and 3.14), **TPU latency (StableHLO)**, **PyTorch input**,
+**Ramulator flow**, **Accelergy flow**, **Golden files** and **CI result**. The **CI result**
+check on the pull request is green only if every other job passed. When it is red, each
+failure says what went wrong (see [Reading a failure](#reading-a-failure)).
 
 ## Running the tests
 
@@ -13,7 +13,8 @@ pip install -e . -r requirements-dev.txt
 pytest -n auto --dist loadgroup
 ```
 
-The 338 tests take about 25 seconds on 4 cores with `pytest -n auto --dist loadgroup`.
+With PyTorch installed, the 366 tests take about 40 seconds on 4 cores with
+`pytest -n auto --dist loadgroup`.
 Plain `pytest` also works (one process). To run part of the suite, use
 `pytest test/test_invariants.py`, or select by name with `-k`, e.g. `pytest -k user_ws_gemm`.
 
@@ -30,6 +31,7 @@ Plain `pytest` also works (one process). To run part of the suite, use
 | `test_ofmap_bandwidth.py` | The OFMAP DRAM bandwidth estimate in `CALC` mode. |
 | `test_ramulator_trace.py` | Reads with a Ramulator latency trace. |
 | `test_tpu_latency.py` | Bypass mode, StableHLO input and the operator latency models. |
+| `test_torch_to_topo.py` | Topology rows, output sizes and MAC counts for PyTorch models, including function calls and attention. |
 | `test_multicore.py` | The multi-core simulator. |
 | `test_feature_flows.py` | The Ramulator and Accelergy flows end to end. |
 
@@ -71,12 +73,14 @@ noise between Python and NumPy versions. Traces must match exactly.
 Some tests need tools outside `requirements.txt`.
 
 - StableHLO input (`tpu`) needs `jax` and `jaxlib` from [requirements-tpu.txt](../requirements-tpu.txt).
+- PyTorch input (`torch`) needs `torch`. Tests that load models by name also need `torchvision`.
+  Both are listed in [requirements-torch.txt](../requirements-torch.txt).
 - The Ramulator flow (`ramulator`) needs a [built copy of Ramulator](../README_ramulator.md).
 - The Accelergy flow (`accelergy`) needs [`accelergy` with the Aladdin plug-in](../README_accelergy.md).
 
 If a tool is missing, the test is skipped. The environment variable
 `SCALESIM_REQUIRED_FEATURES` takes a comma-separated list of features (`tpu`,
-`ramulator`, `accelergy`). For a listed feature, a missing tool fails the test.
+`torch`, `ramulator`, `accelergy`). For a listed feature, a missing tool fails the test.
 The CI feature jobs each set this variable for the feature they test.
 
 ## Reading a failure
