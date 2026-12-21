@@ -31,6 +31,8 @@ For Example:
 ### Configuration File
 The configuration file is used to specify the architecture and run parameters for the simulations. 
 
+The Accelergy flow is now in the main branch and runs the access analysis only when you set all four optional parameters (`SRAM_row_size`, `SRAM_bank_size`, `DRAM_row_size` and `DRAM_bank_size`). A run with the analysis takes about 4 times as long as a normal run, while configurations without these parameters run at normal speed.
+
 Built based upon SCALE-Sim, we add additional parameters for action count extraction.
 * SRAM_row_size: the size of the row buffer (block) that each SRAM access loads
 * SRAM_bank_size: temporal capacity for the memory to keep previously-accessed data (with more than one row buffer per bank)

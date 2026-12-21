@@ -5,16 +5,29 @@ cycle-accurately (everything except `dot_general`/`convolution`). The
 `NonComputeLatencyPredictor` (in `stablehlo_converter.py`) loads these and predicts
 each op's latency from its tensor shape.
 
-- `tpuv4/*.pkl` — one model per op, for TPU v4. These are the **pure** (xprof
-  single-op device-span) models: the standalone per-op kernel time read straight from
-  the device timeline (§f), which is what the whole-model compensation now sums.
-  Auto-loaded by filename: a file `reshape.pkl` is matched to `stablehlo.reshape`
-  (last name-token), so new ops are drop-in with no converter changes.
-- `op_calibration.py` — one script (`collect` / `train` / `reshape-median` stages) to
-  measure and train the models on a TPU (below).
+- `tpuv4/*.npz` and `tpuv6e/*.npz` — one model per op, 25 per TPU generation.
+  The TPU v4 models use the **pure** (xprof single-op device-span) kernel time
+  read straight from the device timeline (§f), which is what the whole-model
+  compensation now sums.
+  SCALE-Sim matches the filename to the last token of the op name, e.g.
+  `reshape.npz` to `stablehlo.reshape`. New ops need no converter changes.
+- `op_calibration.py` — one script to measure and train the models on a TPU
+  (`collect` / `train` / `reshape-median`) and convert older models (`export`).
 
-Each `.pkl` is `{"model": HistGradientBoostingRegressor, "op_name": str,
-"metadata": {val_mae, val_mape, train_rows, ...}}`.
+Each `.npz` stores the baseline and regression tree nodes (feature, threshold,
+children, leaf value) as plain NumPy arrays. A JSON `info` entry holds `op_name`,
+`features` and `metadata` (`val_mae`, `val_mape`, `train_rows`, ...).
+The two model folders shrank from 13 MB to 2.3 MB.
+
+`scalesim/latency_model/op_model.py` loads and evaluates the models with NumPy
+alone. At export, predictions matched the fitted scikit-learn models bit for bit
+on 20,150 shapes per model. `test/test_tpu_latency.py` checks stored reference
+predictions.
+
+If a file is unreadable or a folder contains only older pickles, the run stops
+with an error. See [section c](#c-how-to-measure--train-on-another-tpu) for the conversion command.
+
+Where the dated logs below say `.pkl`, the files are now `.npz`.
 
 ---
 
@@ -92,10 +105,11 @@ n~600/op): **mean 7.0%, median 5.7%** (was ~10% with the pre-fix floored labels)
 ## c. How to measure & train on another TPU
 
 To build the models for a different TPU, re-run `op_calibration.py` **on that TPU** and
-write the `.pkl`s into a new `ml_model/<generation>/` directory.
+write the `.npz` files into a new `ml_model/<generation>/` directory.
 
 **Requirements:** exclusive PJRT access (no other process on `/dev/accel*`),
-`pip install jax[tpu] scikit-learn pandas`, bf16. ~25 ops × 1000 shapes.
+`pip install jax[tpu] scikit-learn pandas`, bf16. Only fitting new models
+requires scikit-learn (any recent version). ~25 ops × 1000 shapes.
 
 All in `op_calibration.py` (`collect` / `train` / `reshape-median`):
 ```bash
@@ -107,19 +121,22 @@ PJRT_DEVICE=TPU python3 op_calibration.py collect \
           logistic tanh power reduce slice transpose reshape broadcast concatenate \
           sine cosine convert compare and select batch_norm_training   # -> <op>_dataset.csv
 
-# 2. train one HistGBR per dataset -> .pkl with {model, op_name, metadata}
+# 2. train one HistGBR per dataset -> <op>.npz
 python3 op_calibration.py train --datadir <datasets> --outdir <generation>
 
-# 3. reshape isn't shape-predictable -> override it with the median constant
+# 3. reshape isn't shape-predictable -> override reshape.npz with the median constant
 python3 op_calibration.py reshape-median --model-dir <generation> \
     --dataset <datasets>/reshape_dataset.csv
 ```
 
 **Install:** the trainer names each file by the op's StableHLO last-token
-(`reshape.pkl`, `broadcast_in_dim.pkl`, …) so `NonComputeLatencyPredictor` matches
+(`reshape.npz`, `broadcast_in_dim.npz`, …) so `NonComputeLatencyPredictor` matches
 them automatically — just point it at the new `ml_model/<generation>/` dir (or make it
 the default). To add a brand-new op: add it to the `OPS`/`build()` tables in
 `op_calibration.py` (`_build_ops`), then collect + train.
+
+To convert older pickles to `.npz`, run `python3 op_calibration.py export --model-dir <dir>`
+once with the scikit-learn version that wrote them.
 
 > Fuller writeup: `SCALE-Sim_TPU/reports/A_noncompute_ops.md`.
 

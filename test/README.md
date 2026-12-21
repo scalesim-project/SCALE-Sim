@@ -1,8 +1,10 @@
 # SCALE-Sim tests
 
-CI runs these tests on every pull request (`.github/workflows/ci.yml`). The pull request
-shows a **CI result** check that is green only if linting and every test passed. When it
-is red, each failure says what went wrong (see [Reading a failure](#reading-a-failure)).
+CI runs these tests on every pull request (`.github/workflows/ci.yml`). The jobs are
+**Lint**, **Tests** (Python 3.11 and 3.14), **TPU latency (StableHLO)**, **Ramulator flow**,
+**Accelergy flow**, **Golden files** and **CI result**. The **CI result** check on the
+pull request is green only if every other job passed. When it is red, each failure says
+what went wrong (see [Reading a failure](#reading-a-failure)).
 
 ## Running the tests
 
@@ -11,9 +13,9 @@ pip install -e . -r requirements-dev.txt
 pytest -n auto --dist loadgroup
 ```
 
-That takes about 15 seconds on 4 cores. Plain `pytest` also works (one process, about 40
-seconds). To run part of the suite: `pytest test/test_invariants.py`, or select by name
-with `-k`, e.g. `pytest -k user_ws_gemm`.
+The 338 tests take about 25 seconds on 4 cores with `pytest -n auto --dist loadgroup`.
+Plain `pytest` also works (one process). To run part of the suite, use
+`pytest test/test_invariants.py`, or select by name with `-k`, e.g. `pytest -k user_ws_gemm`.
 
 ## What is tested
 
@@ -24,6 +26,11 @@ with `-k`, e.g. `pytest -k user_ws_gemm`.
 | `test_cli.py` | `python -m scalesim.scale` runs and writes its reports. |
 | `test_harness.py` | The comparison code itself: it must fail when outputs differ or are missing. |
 | `test_read_buffer_stall_accounting.py` | Unit test for the read buffer's stall accounting. |
+| `test_utilities.py` | The report loader, `get_total_cycles()` and whether every file in `configs/` loads. |
+| `test_ramulator_trace.py` | Reads with a Ramulator latency trace. |
+| `test_tpu_latency.py` | Bypass mode, StableHLO input and the operator latency models. |
+| `test_multicore.py` | The multi-core simulator. |
+| `test_feature_flows.py` | The Ramulator and Accelergy flows end to end. |
 
 The general rules in `test_invariants.py`:
 
@@ -39,6 +46,8 @@ The general rules in `test_invariants.py`:
 - each layer gives the same results when simulated alone (with a custom layout: with its
   own row of the layout file);
 - the same input gives byte-identical output.
+- `Total Cycles` equals the cycle of the last OFMAP SRAM write plus one.
+- A layout row gives the same result with or without a comma at the end.
 
 The simulator runs are listed in `sim_cases.py`:
 
@@ -54,6 +63,19 @@ The simulator runs are listed in `sim_cases.py`:
 How values are compared: whole numbers (cycles, counts, addresses) must match exactly;
 fractions (utilization, bandwidth) must match within a relative 1e-9, which absorbs float
 noise between Python and NumPy versions. Traces must match exactly.
+
+## Optional features
+
+Some tests need tools outside `requirements.txt`.
+
+- StableHLO input (`tpu`) needs `jax` and `jaxlib` from [requirements-tpu.txt](../requirements-tpu.txt).
+- The Ramulator flow (`ramulator`) needs a [built copy of Ramulator](../README_ramulator.md).
+- The Accelergy flow (`accelergy`) needs [`accelergy` with the Aladdin plug-in](../README_accelergy.md).
+
+If a tool is missing, the test is skipped. The environment variable
+`SCALESIM_REQUIRED_FEATURES` takes a comma-separated list of features (`tpu`,
+`ramulator`, `accelergy`). For a listed feature, a missing tool fails the test.
+The CI feature jobs each set this variable for the feature they test.
 
 ## Reading a failure
 
@@ -142,14 +164,9 @@ cases they affect. Those checks are reported as expected failures (`xfailed`), w
 bug's description. When a fix lands, the affected checks pass and the test fails with
 "known bug no longer reproduces": remove the entry in the same pull request.
 
-Currently listed:
-
-- The OS dataflow counts each fold's OFMAP SRAM writes twice (issue #166, reported by
-  hxyyy1). Only `SRAM OFMAP Writes` and `Avg OFMAP SRAM BW` are affected.
-- The final OFMAP drain can start before the previous drain ends. The OFMAP DRAM trace
-  then goes back in time, DRAM writes can exceed `Bandwidth`, and
-  `Total Cycles (incl. prefetch)` ends too early. `Total Cycles` and `Stall Cycles` are
-  not affected.
+No bugs are listed at present. The double count of OFMAP SRAM writes in the OS dataflow
+(#166, reported by @hxyyy1) and the overlapping OFMAP drains (#158, reported by
+@chihyu-box) are both fixed.
 
 ## Adding a case
 

@@ -6,15 +6,11 @@ Users can evaluate the stall cycles due to data load from memory, bank conflicts
 Currently we integrate Ramulator [Link] DRAM simulator in this design. 
 The memory interface can be easily evaluated by performing the following steps:
 
-### * Step 1a: Installing the dev-ramulator branch of the SCALE-Sim repository*
-Follow the steps to get the SCALE-Sim source from github and then switch to the isca-tutorial branch <br />
-git clone (https://github.com/scalesim-project/SCALE-Sim.git) <br />
-git checkout isca-tuorial
+### * Step 1a: Cloning the main branch of the SCALE-Sim repository*
 
-### * Step 1b: Create a virtual environment and install python dependencies*
-python -m venv ./venv <br />
-source venv/bin/activate <br />
-pip install -r ./requirements.txt<br />
+```bash
+git clone https://github.com/scalesim-project/SCALE-Sim.git
+```
 
 ### * Step 1b: Create a virtual environment and install python dependencies*
 python -m venv ./venv <br />
@@ -28,7 +24,7 @@ git submodule update --init<br />
 
 # Copy the patch files to the ramulator codebase 
 cd submodules<br />
-cp ../scripts/ramulator_patch/* ./ramulator/<br />
+`cp -r ../scripts/ramulator_patch/* ./ramulator/`<br />
 
 # Build ramulator
 cd ramulator<br />
@@ -43,6 +39,7 @@ The Ramulator reports the response time of each individual requests. The memory 
 SCALE-Sim is rerun with the memory round-trip latency for each request, capturing realistic pipeline stalls caused by memory delays and reporting the resulting execution time.
 The steps of plot generation are listed in the next step.
 
+In the multi-core simulator, each core writes its own DRAM traces in the same format. You can run these traces through Ramulator one core at a time (see [multi-core/README.md](multi-core/README.md)). This flow does not model contention between cores for a shared DRAM interface.
 
 ### * Step 2: Plot the graphs to showcase the execution impact of memory components*
 

@@ -2,7 +2,42 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
 ## [Released]
+
+## [3.1.0] - \<release date>
+
+### Features
+
+- The multi-core simulator, Krittika, is now in [multi-core/](multi-core/). Installing SCALE-Sim also installs the `krittika` package. Run it with `python3 -m krittika`. Matmul cores run convolution and GEMM layers, and vector cores run `relu`, `tanh`, `batch_norm` and `softmax`. Each run writes `TIME_REPORT.csv` using the TPU latency models (TPUv4 by default). @nuaaceieyty requested activation support (#150), and @shimingyu1026 requested the multi-core documentation and the Ramulator note (#156).
+- The Accelergy flow for energy and power estimation, previously available only on the `isca-tutorial` branch, is now in [rundir-accelergy/](rundir-accelergy/). See [README_accelergy.md](README_accelergy.md).
+- SCALE-Sim accepts StableHLO (`.mlir`) input and supports TPU latency models through `TimeLinearModel` (`TPUv4` or `TPUv6e`), per-operator latency models and bypass (analytical) mode.
+- The TPU operator latency models are stored as NumPy files. Using them no longer requires scikit-learn or depends on its version.
+- [README_layout.md](README_layout.md) and [README_accelergy.md](README_accelergy.md) are now in the repository (#164, reported by @singyaowu).
+
+### Fixes
+
+- Fixed a crash in every simulation on NumPy 2.5 and later with the message "only 0-dimensional arrays can be converted to Python scalars" (#160, reported by @tradlad).
+- Fixed the read buffer's prefetch cursor, which could advance incorrectly and corrupt the fetch matrix (#111 reported by @xuanway, #82 reported by @Mo-guan and @ExcitingYi, fixed by @xoaryaa in #172).
+- The output-stationary dataflow no longer counts OFMAP SRAM writes twice (#166, reported by @hxyyy1). This fix changes only `SRAM OFMAP Writes` and `Avg OFMAP SRAM BW`.
+- The final OFMAP drain now waits for the previous drain to finish, so cycles in `OFMAP_DRAM_TRACE.csv` no longer go backwards (#158, reported by @chihyu-box). This changes `Total Cycles (incl. prefetch)` and the OFMAP DRAM columns. `Total Cycles` and `Stall Cycles` are unaffected by this fix.
+- `Total Cycles` now reports the number of cycles in the layer. In 3.0.0 it reported the index of the last cycle, so every layer now reports one cycle more (#125, reported by @KelvinYang0320).
+- `ScalesimReport.load_detail_report_data()` now stores the detail report in the correct attribute (#145, reported by @codingMMax). Also fixed `scalesim.get_total_cycles()`.
+- Fixed reads with a Ramulator latency trace on current NumPy (#171, reported by @saahm).
+- `python3 scalesim/scale.py` now runs from an uninstalled checkout without the "No module named 'scalesim'" error. `make` now installs SCALE-Sim (#170, reported by @saahm) and no longer deletes the Accelergy input files.
+- In `USER` bandwidth mode, the IFMAP and FILTER DRAM interfaces used `IfmapSRAMBankBandwidth` and `FilterSRAMBankBandwidth` words per cycle, respectively. All three operands now use `Bandwidth` for DRAM. Results change for configurations where these values differ.
+- Each layer now uses its own row of the custom layout file. Previously every layer used the first row. Results change for layers whose row differs from the first.
+- Layout files now keep the last value of a row without a trailing comma, as in `layouts/conv_nets/alexnet.csv`. The `[layout]` section is optional, so `configs/eyeriss.cfg` loads again.
+- The Ramulator patch now builds with GCC 13.
+
+### Testing and CI
+
+- A [pytest suite](test/README.md) replaces the shell scripts that compared outputs and could report success even when the simulator crashed. A failed check now fails the pull request and identifies the differing value or trace row.
+- General correctness checks cover every dataflow, bandwidth mode and workload type, as well as sparsity, custom layouts and the TPU time model.
+- Separate CI jobs test the Ramulator flow, the Accelergy flow and StableHLO input end to end. The main test job also runs the multi-core simulator.
+- Tests compare golden outputs value by value. The maintainers update the golden files. CI rejects pull requests from forks that change them.
+
 
 ## [3.0.0] - 2025-08-13
 
