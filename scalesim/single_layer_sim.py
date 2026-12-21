@@ -395,7 +395,8 @@ class single_layer_sim:
         self.ofmap_dram_start_cycle, self.ofmap_dram_stop_cycle, self.ofmap_dram_writes \
             = self.memory_system.get_ofmap_dram_details()
         
-        self.overall_cycles = int(self.ofmap_dram_stop_cycle - min(self.ifmap_dram_start_cycle,self.filter_dram_start_cycle))
+        # Number of cycles from the first DRAM read to the last DRAM write, both included
+        self.overall_cycles = int(self.ofmap_dram_stop_cycle - min(self.ifmap_dram_start_cycle,self.filter_dram_start_cycle)) + 1
         
         # BW calc for DRAM access
         self.avg_ifmap_dram_bw = self.ifmap_dram_reads / \

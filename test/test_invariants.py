@@ -301,7 +301,7 @@ def test_reports_agree_with_each_other(case, result):
                    row[f"DRAM {name} {access}"] / (stop - start + 1))
         earliest_dram = min(row["DRAM IFMAP Start Cycle"], row["DRAM Filter Start Cycle"])
         expect(layer, "Total Cycles (incl. prefetch)", row["Total Cycles (incl. prefetch)"],
-               row["DRAM OFMAP Stop Cycle"] - earliest_dram)
+               row["DRAM OFMAP Stop Cycle"] - earliest_dram + 1)
         time_us = times[index]["Time (us)"]
         if case.time_model in ("None", None):
             expect(layer, "Time (us) without a time model", time_us, total)
@@ -338,6 +338,18 @@ def test_sram_traces_match_reported_accesses(case, result):
     check(problems["read"], "SRAM read traces disagree with the report")
     check(problems["write"], "The SRAM write trace disagrees with the report", case,
           known_bug="ofmap_sram_trace_count")
+
+
+@pytest.mark.parametrize("case", INVARIANT_CASES, ids=_ids(INVARIANT_CASES))
+def test_total_cycles_include_the_last_cycle(case, result):  # pylint: disable=unused-argument
+    """Cycles are numbered from 0, so Total Cycles is the last OFMAP SRAM cycle plus one."""
+    problems = []
+    for folder, row in zip(result.layer_dirs(), result.records("COMPUTE_REPORT.csv")):
+        last_cycle = harness.load_trace(folder / "OFMAP_SRAM_TRACE.csv")[:, 0].max()
+        if row["Total Cycles"] != last_cycle + 1:
+            problems.append(f"layer {row['LayerID']}: Total Cycles is {row['Total Cycles']}, but "
+                            f"the last OFMAP SRAM cycle is {last_cycle:g} (counting from 0)")
+    check(problems, "Total Cycles does not count every cycle")
 
 
 @pytest.mark.parametrize("case", INVARIANT_CASES, ids=_ids(INVARIANT_CASES))
@@ -438,3 +450,31 @@ def test_custom_layout_needs_a_row_for_every_layer(tmp_path):
         harness.run_case(dataclasses.replace(case, layout=short_layout), tmp_path / "out")
     message = str(failure.value)
     assert f"has 1 row(s) but the topology has {num_layers} layers" in message, message
+
+
+# ---- 11. Cycle count of a layer that exactly fills the array ----------------------------
+
+def test_output_stationary_4x4_takes_10_cycles(simulate):
+    """A 4x4 OS array running a layer that fills it exactly takes 10 cycles (issue #125).
+
+    Reported by KelvinYang0320 against the RTL validation of the SCALE-Sim ISPASS paper:
+    4 output pixels x 4 filters with a window of 4 writes OFMAPs in cycles 3 to 9, which is
+    10 cycles. SCALE-Sim reported 9, the index of the last cycle.
+    """
+    case = harness.SimCase(
+        name="validation-os-4x4", config="test/data/base.cfg",
+        topology="test/data/validation_4x4.csv",
+        overrides=(("architecture_presets", "ArrayHeight", "4"),
+                   ("architecture_presets", "ArrayWidth", "4"),
+                   ("architecture_presets", "Dataflow", "os"),
+                   ("architecture_presets", "IfmapSramSzkB", "64"),
+                   ("architecture_presets", "FilterSramSzkB", "64"),
+                   ("architecture_presets", "OfmapSramSzkB", "64")))
+    result = simulate(case)
+    row = result.records("COMPUTE_REPORT.csv")[0]
+    trace = harness.load_trace(result.out_dir / "layer0" / "OFMAP_SRAM_TRACE.csv")
+    writes = np.count_nonzero(trace[:, 1:] != -1, axis=1)
+    assert trace.shape[0] == 10 and list(np.flatnonzero(writes)) == [3, 4, 5, 6, 7, 8, 9]
+    assert row["Stall Cycles"] == 0
+    assert row["Total Cycles"] == 10
+
