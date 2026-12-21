@@ -67,3 +67,53 @@ def test_every_shipped_config_loads(name):
     assert config.valid_conf_flag
     if name == "eyeriss.cfg":
         assert not config.using_ifmap_custom_layout and not config.using_filter_custom_layout
+
+
+# ---- Layers given as a list of values (issue #40) ---------------------------------------
+
+CONV_VALUES = [16, 8, 3, 3, 4, 6, 1, 1, 1, 1]   # IFMAP h, w; filter h, w; channels; filters;
+                                                 # stride h, w; sparsity ratio N, M
+
+
+def test_layer_from_a_list_of_values_keeps_every_value():
+    """load_layer_params_from_list(name, values) stores the values as given (issue #40).
+
+    Reported by AnandS09: append_topo_arrays() started at the second element, because callers
+    were expected to repeat the layer name at the front of the list. A list of values alone
+    lost its first value, the IFMAP height, and every other value moved one place.
+    """
+    from scalesim.topology_utils import topologies
+    topo = topologies()
+    topo.load_layer_params_from_list("conv1", CONV_VALUES)
+    assert topo.topo_arrays == [["conv1", *CONV_VALUES]]
+    assert topo.get_num_layers() == 1
+    topo.topo_calc_hyperparams()
+    assert topo.layers_calculated_hyperparams[0][:3] == [14, 6, 14 * 6 * 3 * 3 * 4 * 6]
+
+
+def test_layer_list_that_starts_with_the_name_still_loads():
+    """Callers written for the earlier convention, name first, get the same layer."""
+    from scalesim.topology_utils import topologies
+    topo = topologies()
+    topo.load_layer_params_from_list("conv1", ["conv1", *CONV_VALUES])
+    assert topo.topo_arrays == [["conv1", *CONV_VALUES]]
+
+
+@pytest.mark.parametrize("topology, gemm", [("test/data/conv_small.csv", False),
+                                            ("test/data/gemm_small.csv", True)])
+def test_topology_files_load_as_before(topology, gemm):
+    """Reading a topology file gives each row's own values, in the file's order."""
+    from scalesim.topology_utils import topologies
+    path = harness.REPO_ROOT / topology
+    topo = topologies()
+    topo.load_arrays(topofile=str(path), mnk_inputs=gemm)
+    rows = [line.strip().rstrip(",").split(",") for line in path.read_text().splitlines()[1:]
+            if line.strip()]
+    assert [entry[0] for entry in topo.topo_arrays] == [row[0].strip() for row in rows]
+    for entry, row in zip(topo.topo_arrays, rows):
+        values = [int(value) for value in row[1:]]
+        if gemm:       # M, N, K -> IFMAP M x K, filter 1 x K, 1 channel, N filters
+            m, n, k = values[:3]
+            assert entry[1:9] == [m, k, 1, k, 1, n, 1, 1]
+        else:          # the single stride applies to both directions
+            assert entry[1:9] == values[:7] + [values[6]]
