@@ -8,9 +8,11 @@ These tests check that
 
 - the outputs do not depend on where one window ends and the next one starts,
 - the traces reach the files while the layer is still running,
-- the peak memory does not grow with the number of cycles or the number of layers.
+- the matrices, and numbers for every cycle, are never in memory for a whole layer, and a finished
+  layer keeps nothing but its metrics.
 """
 
+import contextlib
 import filecmp
 import io
 import tracemalloc
@@ -20,9 +22,13 @@ import pytest
 
 import sim_harness as harness
 from scalesim.compute import demand_stream as demand_module
-from scalesim.compute.demand_stream import address_matrix, demand_fold, prefetch_order
+from scalesim.compute.demand_stream import (address_matrix, demand_fold, demand_stream,
+                                            prefetch_order)
 from scalesim.memory import trace_store as trace_module
 from scalesim.memory.trace_store import trace_store
+from scalesim.memory.write_buffer_estimate_bw import WriteBufferEstimateBw, writes_per_cycle
+from scalesim.memory.write_port import write_port
+from scalesim.scale_sim import scalesim
 from sim_cases import INVARIANT_CASES
 
 PRESETS = "architecture_presets"
@@ -214,3 +220,65 @@ def test_traces_are_written_while_the_layer_runs(tmp_path, monkeypatch, mode):
     final = (result.out_dir / "layer0" / "OFMAP_SRAM_TRACE.csv").stat().st_size
     assert len(sizes) > 10 and sizes == sorted(sizes)
     assert sizes[len(sizes) // 2] > 0.3 * final, f"file sizes {sizes}, {final} at the end"
+
+
+@pytest.mark.parametrize("window_elems", [16, 2 ** 20])
+def test_writes_per_cycle_of_a_stream(window_elems, monkeypatch):
+    """The CALC estimate sees the same writes as in the demand matrix, more than once."""
+    use_small_windows(monkeypatch, window_elems)
+    shapes = ((5, 4), (5, 4), (5, 2), (3, 4))
+    folds = [demand_fold(np.arange(rows * cols).reshape(rows, cols), 4, 2, 1, True)
+             for rows, cols in shapes]
+    counts = demand_stream(folds, folds, folds).ofmap_writes_per_cycle()
+    matrix = np.concatenate([fold.rows(0, fold.num_rows) for fold in folds])
+    for _ in range(2):
+        assert list(counts) == writes_per_cycle(matrix).tolist()
+
+
+def test_calc_estimate_keeps_no_number_per_cycle():
+    """The estimate goes through 1 million cycles with far less than 8 bytes for each."""
+    fold = demand_fold(np.arange(5000 * 4).reshape(5000, 4), 4, 2, 1, True)
+    stream = demand_stream([fold] * 200, [fold] * 200, [fold] * 200)
+    buffer = WriteBufferEstimateBw()
+    buffer.set_params(backing_buf_obj=write_port(), total_size_bytes=4096, word_size=1,
+                      active_buf_frac=0.5, backing_buf_bw=10)
+    tracemalloc.start()
+    try:
+        buffer.estimate_bandwidth_of_writes(stream.ofmap_writes_per_cycle())
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert stream.num_rows >= 10 ** 6
+    assert peak < stream.num_rows, f"{peak / stream.num_rows:.1f} bytes per cycle"
+
+
+@pytest.mark.parametrize("mode", ["CALC", "USER"])
+@pytest.mark.parametrize("dataflow", ["ws", "os", "is"])
+def test_a_finished_layer_keeps_no_folds(tmp_path, dataflow, mode):
+    """The folds of a finished layer are freed while the simulator is still there."""
+    topology = tmp_path / "fc.csv"
+    topology.write_text("Layer name, IFMAP Height, IFMAP Width, Filter Height, Filter Width, "
+                        "Channels, Num Filter, Strides,\nfc, 20, 1, 1, 1, 32, 16, 1,\n")
+    case = harness.SimCase(name="fc", config="test/data/base.cfg", topology=str(topology),
+                           overrides=((PRESETS, "ArrayHeight", "8"), (PRESETS, "ArrayWidth", "8"),
+                                      (PRESETS, "Dataflow", dataflow),
+                                      ("run_presets", "InterfaceBandwidth", mode)))
+    config = tmp_path / "fc.cfg"
+    with open(config, "w", encoding="utf-8") as handle:
+        case.effective_config().write(handle)
+    sim = scalesim(save_disk_space=True, verbose=False, config=str(config),
+                   topology=str(topology), layout=str(harness.REPO_ROOT / case.layout))
+    with contextlib.redirect_stdout(io.StringIO()):
+        sim.run_scale(top_path=str(tmp_path / "outputs"))
+    layer = sim.runner.single_layer_sim_object_list[0]
+    compute = layer.compute_system
+
+    assert compute.ifmap_demand_folds is None and compute.filter_demand_folds is None \
+           and compute.ofmap_demand_folds is None
+    # The metrics are still there, and the demand can be made again without counting twice
+    metrics = compute.get_ifmap_requests(), compute.get_filter_requests(), \
+              compute.get_ofmap_requests(), compute.get_avg_mapping_efficiency()
+    assert min(metrics) > 0
+    compute.get_demand_matrices()
+    assert metrics == (compute.get_ifmap_requests(), compute.get_filter_requests(),
+                       compute.get_ofmap_requests(), compute.get_avg_mapping_efficiency())

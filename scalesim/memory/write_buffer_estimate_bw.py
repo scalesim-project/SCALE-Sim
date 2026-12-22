@@ -152,17 +152,18 @@ class WriteBufferEstimateBw(write_buffer):
         first write is serviced. In this mode the reads never stall, so the array writes
         row i of the demand matrix in cycle i.
         """
-        return self.estimate_bandwidth_of_writes(writes_per_cycle(ofmap_demand_mat))
+        return self.estimate_bandwidth_of_writes(writes_per_cycle(ofmap_demand_mat).tolist())
 
     #
     def estimate_bandwidth_of_writes(self, writes):
         """
-        Method to do the same with only the number of writes in each cycle of the layer.
+        Method to do the same with only the number of writes in each cycle of the layer: a list
+        or another object that can be gone through several times.
         """
         assert self.closed_line_id == 0 and self.line_idx == 0, \
                'The bandwidth has to be estimated before writes are serviced'
         self.estimated_bandwidth = estimate_bandwidth(
-            writes=np.asarray(writes).tolist(),
+            writes=writes,
             total_size_elems=self.total_size_elems,
             drain_buf_size=self.drain_buf_size,
             max_bandwidth=self.default_bandwidth,

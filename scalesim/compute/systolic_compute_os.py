@@ -69,6 +69,7 @@ class systolic_compute_os:
         self.ifmap_demand_folds = None
         self.filter_demand_folds = None
         self.ofmap_demand_folds = None
+        self.released_flag = False      # the folds were known, but have been released
 
     #
     def set_params(self,
@@ -212,6 +213,7 @@ class systolic_compute_os:
         """
         Method to describe the ifmap demand of each fold.
         """
+        self.ifmap_reads = 0
         folds = []
         for fc in range(self.col_fold):
             for fr in range(self.row_fold):
@@ -254,6 +256,7 @@ class systolic_compute_os:
         """
         Method to describe the filter demand of each fold.
         """
+        self.filter_reads = 0
         folds = []
         for fc in range(self.col_fold):
             for fr in range(self.row_fold):
@@ -295,6 +298,11 @@ class systolic_compute_os:
         Method to describe the ofmap demand of each fold, and to calculate the mapping
         efficiency and the compute utilization.
         """
+        self.ofmap_writes = 0
+        self.mapping_efficiency_per_fold = []
+        self.compute_utility_per_fold = []
+        self.row_used_fold = []
+        self.col_used_fold = []
         folds = []
         for fc in range(self.col_fold):
             for fr in range(self.row_fold):
@@ -342,8 +350,9 @@ class systolic_compute_os:
         """
         Method to check if the demand of all the operands, and with it the metrics, is known.
         """
-        return self.ifmap_demand_folds is not None and self.filter_demand_folds is not None \
-               and self.ofmap_demand_folds is not None
+        return self.released_flag or \
+               (self.ifmap_demand_folds is not None and self.filter_demand_folds is not None \
+                and self.ofmap_demand_folds is not None)
 
     #
     def get_demand_stream(self):
@@ -357,14 +366,20 @@ class systolic_compute_os:
     #
     def release_matrices(self):
         """
-        Method to free the matrices of the layer. The metrics stay available. Operands that are
-        numpy arrays are freed as well; then the matrices cannot be created again.
+        Method to free the matrices and the description of the folds. The metrics stay available.
+        Operands that are numpy arrays are freed as well; then the matrices cannot be created
+        again.
         """
+        self.released_flag = self.demand_folds_ready()
         for name in ('ifmap_prefetch_matrix', 'filter_prefetch_matrix', 'ifmap_demand_matrix',
                      'filter_demand_matrix', 'ofmap_demand_matrix'):
             setattr(self, name, np.zeros((1, 1)))
         self.prefetch_mat_ready_flag = False
         self.demand_mat_ready_flag = False
+
+        self.ifmap_demand_folds = None
+        self.filter_demand_folds = None
+        self.ofmap_demand_folds = None
 
         if isinstance(self.ifmap_op_mat, np.ndarray):
             for name in ('ifmap_op_mat', 'filter_op_mat', 'ofmap_op_mat', 'ifmap_op_mat_trans'):

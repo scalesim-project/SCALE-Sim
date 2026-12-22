@@ -1,6 +1,6 @@
 """
 Building blocks to produce the operand, demand and prefetch matrices of a layer a few rows at a
-time, so that the memory a run needs does not grow with the size of the layer (issue #69).
+time, so that these matrices never have to be in memory as a whole (issue #69).
 
 A demand matrix has one row per cycle and one column per array row or column. For a large layer it
 is tens of gigabytes. The memory simulation only looks at one cycle at a time, so the matrix never
@@ -15,6 +15,7 @@ has to exist as a whole:
 
 from bisect import bisect_right
 from collections import OrderedDict
+from itertools import chain
 
 import numpy as np
 
@@ -202,15 +203,40 @@ class demand_stream:
     #
     def ofmap_writes_per_cycle(self):
         """
-        Method to get the number of OFMAP writes in each cycle of the layer.
+        Method to get the number of OFMAP writes in each cycle of the layer, as 'cycle_counts'.
         """
-        counts = [np.zeros(0, dtype=np.int64)]
+        known = {}      # Most folds of a layer have the same numbers: store them once
+        counts = []
         for fold in self.ofmap_folds:
             step = _window_rows(fold.width)
-            for start in range(0, fold.num_rows, step):
-                rows = fold.rows(start, min(start + step, fold.num_rows))
-                counts.append(np.count_nonzero(rows != -1, axis=1))
-        return np.concatenate(counts)
+            parts = [np.count_nonzero(fold.rows(start, min(start + step, fold.num_rows)) != -1,
+                                      axis=1).astype(np.int32)
+                     for start in range(0, fold.num_rows, step)]
+            key = np.concatenate(parts).tobytes()
+            if key not in known:
+                known[key] = np.frombuffer(key, dtype=np.int32).tolist()
+            counts.append(known[key])
+        return cycle_counts(counts)
+
+
+class cycle_counts:
+    """
+    One number for each cycle of a layer, kept as one list per fold. Folds with the same numbers
+    share their list.
+    """
+    #
+    def __init__(self, fold_counts):
+        """
+        __init__ method.
+        """
+        self.fold_counts = fold_counts
+
+    #
+    def __iter__(self):
+        """
+        Method to go through the cycles from the first one. This can be done more than once.
+        """
+        return chain.from_iterable(self.fold_counts)
 
 
 class prefetch_order:
