@@ -33,6 +33,7 @@ class SingleLayerSim:
         self.compute_node_list = []
         self.all_node_mem_objects = []
         self.simd_operand_matrix = None     # input of an activation layer
+        self.operands = None                # ifmap, filter and ofmap operand matrices
 
         #
         self.log_top_path = './'
@@ -83,6 +84,7 @@ class SingleLayerSim:
         self.compute_done = False
         self.mem_traces_done = False
         self.report_metrics_ready = False
+        self.trace_output = 'memory'        # see set_trace_output()
 
     #
     def set_params(self,
@@ -114,8 +116,24 @@ class SingleLayerSim:
         self.run_mem_sim_all_parts()
 
     #
+    def set_trace_output(self, save_traces):
+        # To be called before run(). True: the traces go to the files of save_traces() while the
+        # layer runs. False: they are not stored. Without this call they stay in memory.
+        self.trace_output = 'files' if save_traces else 'none'
+
+    #
+    def get_trace_dir(self, core_id):
+        return self.log_top_path + '/traces/layer' + str(self.layer_id) + '/core' + str(core_id)
+
+    #
+    def get_operand_matrices(self):
+        if self.operands is None:
+            self.operands = self.op_mat_obj.get_operands()
+        return self.operands
+
+    #
     def run_compute_all_parts(self):
-        ifmap_matrix, filter_matrix, ofmap_matrix = self.op_mat_obj.get_all_operand_matrix()
+        ifmap_matrix, filter_matrix, ofmap_matrix = self.get_operand_matrices()
         compute_unit, opt_dataflow = self.partitioner_obj.get_opt_compute_params(layer_id=self.layer_id)
         if compute_unit != 'matmul':
             raise ValueError(f"Layer {self.layer_id} is a conv or GEMM layer assigned to '{compute_unit}' "
@@ -146,7 +164,6 @@ class SingleLayerSim:
                 this_part_compute_node.set_operands(ifmap_opmat=ifmap_part,
                                                     filter_opmat=filter_part,
                                                     ofmap_opmat=ofmap_part)
-                this_part_compute_node.calc_demand_matrices()
 
                 self.compute_node_list += [this_part_compute_node]
 
@@ -199,7 +216,10 @@ class SingleLayerSim:
         per_core_ifmap_bw, per_core_filter_bw, per_core_ofmap_bw\
             = self.config_obj.get_interface_bandwidths()
 
-        for compute_node in self.compute_node_list:
+        if self.trace_output == 'files':
+            self.build_trace_log_dirs()
+
+        for core_id, compute_node in enumerate(self.compute_node_list):
 
             this_part_mem = double_buffered_scratchpad()
             this_part_mem.set_params(verbose=self.verbose,
@@ -214,18 +234,18 @@ class SingleLayerSim:
                                      ofmap_backing_buf_bw=per_core_ofmap_bw
                                      )
 
-            # Demand mat
-            this_node_ifmap_demand_mat, this_node_filter_demand_mat, this_node_ofmap_demand_mat \
-                = compute_node.get_demand_matrices()
+            if bandwidth_mode == 'USER':
+                this_part_mem.set_read_buf_prefetch_orders(*compute_node.get_prefetch_orders())
 
-            this_node_ifmap_fetch_mat, this_node_filter_fetch_mat = compute_node.get_prefetch_matrices()
-            if (self.config_obj.get_bandwidth_use_mode()=="USER"):
-                this_part_mem.set_read_buf_prefetch_matrices(ifmap_prefetch_mat=this_node_ifmap_fetch_mat,
-                                                         filter_prefetch_mat=this_node_filter_fetch_mat
-                                                         )
-            this_part_mem.service_memory_requests(this_node_ifmap_demand_mat,
-                                                  this_node_filter_demand_mat,
-                                                  this_node_ofmap_demand_mat)
+            if self.trace_output == 'files':
+                this_part_mem.set_trace_dir(self.get_trace_dir(core_id))
+            elif self.trace_output == 'none':
+                this_part_mem.discard_traces()
+
+            this_part_mem.service_demand_stream(compute_node.get_demand_stream())
+            # Only the reports and the traces of this core are needed from here on
+            this_part_mem.release_buffers()
+            compute_node.release_matrices()
 
             self.all_node_mem_objects += [this_part_mem]
 
@@ -358,9 +378,7 @@ class SingleLayerSim:
         self.build_trace_log_dirs()
 
         for part_idx in range(len(self.all_node_mem_objects)):
-            trace_dir_name = self.log_top_path + \
-                             '/traces/layer' + str(self.layer_id) + \
-                             '/core' + str(part_idx)
+            trace_dir_name = self.get_trace_dir(part_idx)
 
             ifmap_sram_filename = trace_dir_name + '/IFMAP_SRAM_TRACE.csv'
             filter_sram_filename = trace_dir_name + '/FILTER_SRAM_TRACE.csv'
@@ -400,7 +418,7 @@ class SingleLayerSim:
         if not self.compute_done:
             self.run_compute_all_parts()
 
-        _, _, ofmap_matrix = self.op_mat_obj.get_all_operand_matrix()
+        _, _, ofmap_matrix = self.get_operand_matrices()
         return ofmap_matrix
 
 

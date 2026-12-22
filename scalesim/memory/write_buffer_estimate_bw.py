@@ -18,6 +18,7 @@ would multiply the run time: is_stall_free follows the buffer's bookkeeping
 count of writes in that cycle. test/test_ofmap_bandwidth.py checks that the two agree.
 """
 import math
+from array import array
 
 import numpy as np
 
@@ -52,7 +53,6 @@ def is_stall_free(writes, bandwidth, total_size_elems, drain_buf_size, latency=0
     drain_end_cycle = 0
 
     for cycle, count in enumerate(writes):
-        count = int(count)
         while count > 0:
             if cycle < drain_end_cycle:
                 # A drain is running: the buffer may fill up, but must not get full
@@ -140,6 +140,9 @@ class WriteBufferEstimateBw(write_buffer):
                            backing_buf_bw=backing_buf_bw)
         self.default_bandwidth = backing_buf_bw
         self.estimated_bandwidth = backing_buf_bw
+        # The trace has as many columns as the default bandwidth, with empty (-1) entries after
+        # the words of the lines that are drained at the estimated bandwidth
+        self.trace.width = backing_buf_bw
 
     #
     def estimate_bandwidth(self, ofmap_demand_mat):
@@ -149,10 +152,17 @@ class WriteBufferEstimateBw(write_buffer):
         first write is serviced. In this mode the reads never stall, so the array writes
         row i of the demand matrix in cycle i.
         """
-        assert self.trace_matrix_empty and self.trace_matrix_cache_empty and self.line_idx == 0, \
+        return self.estimate_bandwidth_of_writes(writes_per_cycle(ofmap_demand_mat))
+
+    #
+    def estimate_bandwidth_of_writes(self, writes):
+        """
+        Method to do the same with only the number of writes in each cycle of the layer.
+        """
+        assert self.closed_line_id == 0 and self.line_idx == 0, \
                'The bandwidth has to be estimated before writes are serviced'
         self.estimated_bandwidth = estimate_bandwidth(
-            writes=writes_per_cycle(ofmap_demand_mat),
+            writes=np.asarray(writes).tolist(),
             total_size_elems=self.total_size_elems,
             drain_buf_size=self.drain_buf_size,
             max_bandwidth=self.default_bandwidth,
@@ -174,9 +184,9 @@ class WriteBufferEstimateBw(write_buffer):
         Method to drain what is left in the buffer after the last write of the layer, at
         the default bandwidth.
         """
-        self.append_to_trace_mat(force=True)
+        self.close_line()
 
-        if self.trace_matrix_empty:
+        if self.closed_line_id == 0:
             return
 
         # 'cycle' is the last SRAM write. An earlier drain may still be running then, and the
@@ -185,39 +195,28 @@ class WriteBufferEstimateBw(write_buffer):
         if self.trace_valid and cycle <= self.drain_end_cycle:
             cycle = float(self.drain_end_cycle) + 1
 
-        width = max(self.default_bandwidth, self.trace_matrix.shape[1])
-        drained = self.trace_matrix[:self.drain_buf_start_line_id, :]
-        left = self.trace_matrix[self.drain_buf_start_line_id:, :]
-        words = left[left != -1]
-
-        # The lines drained while the layer ran keep their words; the trace gets as many
-        # columns as the default bandwidth, with empty (-1) entries after them.
-        if drained.shape[1] < width:
-            padding = np.ones((drained.shape[0], width - drained.shape[1])) * -1
-            drained = np.concatenate((drained, padding), axis=1)
+        words = np.array(self.words)
+        self.words = array('d')
+        self.short_lines = {}
+        self.drain_buf_start_line_id = self.closed_line_id
 
         if words.size == 0:
-            self.trace_matrix = drained
             return
 
+        width = self.default_bandwidth
         num_lines = int(math.ceil(words.size / width))
         lines = np.ones(num_lines * width) * -1
         lines[:words.size] = words
         lines = lines.reshape((num_lines, width))
-        self.trace_matrix = np.concatenate((drained, lines), axis=0)
 
         cycles_arr_np = (np.arange(num_lines) + cycle).reshape((num_lines, 1))
         serviced_cycles_arr = self.backing_buffer.service_writes(lines, cycles_arr_np)
-        serviced_cycles_arr = np.asarray(serviced_cycles_arr).reshape((num_lines, 1))
-        if not self.trace_valid:
-            self.cycles_vec = serviced_cycles_arr
-            self.trace_valid = True
-        else:
-            self.cycles_vec = np.concatenate((self.cycles_vec, serviced_cycles_arr), axis=0)
+        self.trace.append(serviced_cycles_arr, lines)
+        self.trace_valid = True
+        self.count_accesses(words.size, words.size)
 
-        self.drain_end_cycle = np.amax(serviced_cycles_arr)
+        self.drain_end_cycle = float(np.amax(serviced_cycles_arr))
         self.free_space += words.size
-        self.drain_buf_start_line_id = self.trace_matrix.shape[0]
 
     #
     def get_num_accesses(self):
@@ -226,4 +225,11 @@ class WriteBufferEstimateBw(write_buffer):
         hold an address.
         """
         assert self.trace_valid, 'Traces not ready yet'
-        return int(np.count_nonzero(self.trace_matrix != -1))
+        return self.num_access
+
+    #
+    def count_accesses(self, data_sz_to_drain, num_words):
+        """
+        Method to count the DRAM accesses of a drain: the addresses that it writes.
+        """
+        self.num_access += num_words

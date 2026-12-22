@@ -7,8 +7,9 @@ for IFMAP, Filter, and OFMAP operations.
 
 import math
 import numpy as np
-from tqdm import tqdm
 from scalesim.scale_config import scale_config as cfg
+from scalesim.compute.demand_stream import (concatenate_folds, demand_fold, demand_stream,
+                                            prefetch_order)
 
 
 class systolic_compute_is:
@@ -64,6 +65,11 @@ class systolic_compute_is:
         self.prefetch_mat_ready_flag = False
         self.demand_mat_ready_flag = False
 
+        # Description of the demand of each fold (see demand_stream.py), once it is known
+        self.ifmap_demand_folds = None
+        self.filter_demand_folds = None
+        self.ofmap_demand_folds = None
+
     #
     def set_params(self,
                    config_obj=cfg(),
@@ -116,84 +122,48 @@ class systolic_compute_is:
         """
         Method to create IFMAP prefetch matrix.
         """
-        assert self.params_set_flag, 'Parameters are not set'
-
-        for fc in range(self.col_fold):
-            start_col_idx = fc * self.arr_col
-            end_col_idx = min(start_col_idx + self.arr_col, self.Sc)
-
-            delta = self.arr_col - (end_col_idx - start_col_idx)
-
-            this_fold_prefetch = self.ifmap_op_mat_trans[:,start_col_idx: end_col_idx]
-
-            #If there is under utilization, fill them with null requests
-            if delta > 0:
-                null_req_mat = np.ones((self.Sr, delta)) * -1
-                this_fold_prefetch = np.concatenate((this_fold_prefetch, null_req_mat), axis=1)
-
-            if fc == 0:
-                self.ifmap_prefetch_matrix = this_fold_prefetch
-            else:
-                self.ifmap_prefetch_matrix = \
-                    np.concatenate((self.ifmap_prefetch_matrix, this_fold_prefetch), axis=0)
-
-        # Note: ISSUE #15: no skewing happens in the IFMAP for IS so this issue does not apply.
+        self.ifmap_prefetch_matrix = self.get_ifmap_prefetch_order().matrix()
 
     #
     def create_filter_prefetch_mat(self):
         """
         Method to create filter prefetch matrix.
         """
+        self.filter_prefetch_matrix = self.get_filter_prefetch_order().matrix()
+
+    #
+    def get_prefetch_orders(self):
+        """
+        Method to get the order in which the ifmap and filter addresses are prefetched, without
+        creating the prefetch matrices.
+        """
+        return self.get_ifmap_prefetch_order(), self.get_filter_prefetch_order()
+
+    #
+    def get_ifmap_prefetch_order(self):
+        """
+        Method to get the order in which the IFMAP addresses are prefetched.
+        """
         assert self.params_set_flag, 'Parameters are not set'
 
-        for fr in range(self.row_fold):
-            row_start_id = fr * self.arr_row
-            row_end_id = min(row_start_id + self.arr_row, self.Sr)
+        folds = [self.ifmap_op_mat_trans[:, fc * self.arr_col: (fc + 1) * self.arr_col]
+                 for fc in range(self.col_fold)]
 
-            delta = self.arr_row - (row_end_id - row_start_id)
+        # If there is under utilization, null requests fill the rest of the array columns
+        # Note: ISSUE #15: no skewing happens in the IFMAP for IS so this issue does not apply.
+        return prefetch_order(folds, self.arr_col, diagonal=False)
 
-            this_fold_prefetch = self.filter_op_mat[row_start_id:row_end_id, :]
-            this_fold_prefetch = np.transpose(this_fold_prefetch)
+    #
+    def get_filter_prefetch_order(self):
+        """
+        Method to get the order in which the filter addresses are prefetched.
+        """
+        assert self.params_set_flag, 'Parameters are not set'
 
-            if delta > 0:
-                null_req_mat = np.ones((self.T, delta)) * -1
-                this_fold_prefetch = np.concatenate((this_fold_prefetch, null_req_mat), axis=1)
+        folds = [np.transpose(self.filter_op_mat[fr * self.arr_row: (fr + 1) * self.arr_row, :])
+                 for fr in range(self.row_fold)]
 
-            if fr == 0:
-                self.filter_prefetch_matrix = this_fold_prefetch
-            else:
-                self.filter_prefetch_matrix = \
-                    np.concatenate((self.filter_prefetch_matrix, this_fold_prefetch), axis=0)
-
-        # Fixing ISSUE #15, #16
-        # Roll out the matrices along the diagonal to account for temporal locality when there is a
-        # skew in demand
-
-        M, N = self.filter_prefetch_matrix.shape
-        num_elems = M * N
-        num_diags = M + N
-        prefetches = np.zeros((1, num_elems))
-        idx = 0
-
-        pbar = tqdm(total=M * N, disable=True)
-        # print('DEBUG: Total = ' + str(num_elems) + ' Diags = ' + str(num_diags))
-
-        for diag_id in range(num_diags):
-            max_row_id = min(diag_id, M - 1)
-            min_row_id = max(0, diag_id - N + 1)
-            valid_rows = max_row_id - min_row_id + 1
-
-            for offset in range(valid_rows):
-                row_id = max_row_id - offset
-                col_id = diag_id - row_id
-
-                elem = self.filter_prefetch_matrix[row_id][col_id]
-                prefetches[0, idx] = elem
-                idx += 1
-                pbar.update(1)
-
-        pbar.close()
-        self.filter_prefetch_matrix = prefetches
+        return prefetch_order(folds, self.arr_row, diagonal=True)
 
     #
     def create_demand_matrices(self):
@@ -219,15 +189,30 @@ class systolic_compute_is:
         self.demand_mat_ready_flag = True
 
     #
+    def get_ifmap_demand_folds(self):
+        """
+        Method to get the IFMAP demand of each fold.
+        """
+        assert self.params_set_flag, 'Parameters are not set'
+
+        if self.ifmap_demand_folds is None:
+            self.ifmap_demand_folds = self.describe_ifmap_demand()
+        return self.ifmap_demand_folds
+
+    #
     def create_ifmap_demand_mat(self):
         """
         Method to create IFMAP demand matrix.
         """
-        assert self.params_set_flag, 'Parameters are not set'
+        self.ifmap_demand_matrix = concatenate_folds(self.get_ifmap_demand_folds())
 
-        inter_fold_gap_suffix = self.arr_row + self.arr_col + self.T - 2
-        inter_fold_gap_suffix_mat = np.ones((inter_fold_gap_suffix, self.arr_col)) * -1
-
+    #
+    def describe_ifmap_demand(self):
+        """
+        Method to describe the IFMAP demand of each fold, and to calculate the mapping
+        efficiency and the compute utilization.
+        """
+        folds = []
         for fc in range(self.col_fold):
             for fr in range(self.row_fold):
                 row_start_id = fr * self.arr_row
@@ -236,7 +221,6 @@ class systolic_compute_is:
 
                 col_start_id = fc * self.arr_col
                 col_end_idx = min(col_start_id + self.arr_col, self.Sc)
-                col_delta = self.arr_col - (col_end_idx - col_start_id)
 
                 # Indexing the cols with row start and row end idx are correct
                 # See the comment on ifmap_prefetch generation
@@ -244,22 +228,13 @@ class systolic_compute_is:
                     self.ifmap_op_mat_trans[row_start_id:row_end_idx, col_start_id: col_end_idx]
                 self.ifmap_reads += this_fold_demand.shape[0] * this_fold_demand.shape[1]
 
-                # Take into account under utilization
-                if col_delta > 0:
-                    null_req_mat = np.ones((this_fold_demand.shape[0], col_delta)) * -1
-                    this_fold_demand = np.concatenate((this_fold_demand, null_req_mat), axis=1)
-
-                if row_delta > 0:
-                    null_req_mat = np.ones((row_delta, self.arr_col)) * -1
-                    this_fold_demand = np.concatenate((this_fold_demand, null_req_mat), axis=0)
-
                 # The IFMAP elems are needed to be filled in reverse order to ensure that
                 # top element is pushed in last to maintain alignment with the input elements
-                this_fold_demand = np.flip(this_fold_demand, 0)
-
-                # Account for the cycles for partial sum generation and accumulation
-                this_fold_demand = \
-                    np.concatenate((this_fold_demand, inter_fold_gap_suffix_mat), axis=0)
+                # The suffix accounts for the cycles for partial sum generation and accumulation
+                # Skew is not needed in IFMAP for IS
+                fold = demand_fold(this_fold_demand, width=self.arr_col, prefix=row_delta,
+                                   suffix=self.arr_row + self.arr_col + self.T - 2, flip=True)
+                folds.append(fold)
 
                 # Calculate the mapping efficiency
                 row_used = min(self.arr_row, row_end_idx - row_start_id)
@@ -267,7 +242,7 @@ class systolic_compute_is:
                 mac_used = row_used * col_used
                 mapping_eff_this_fold = mac_used / (self.arr_row * self.arr_col)
 
-                cycles_this_fold = this_fold_demand.shape[0] + this_fold_demand.shape[1] - 1
+                cycles_this_fold = fold.num_rows + fold.width - 1
                 compute_cycles_this_fold = mac_used * self.T
                 compute_util_this_fold = \
                     compute_cycles_this_fold / (self.arr_row * self.arr_col * cycles_this_fold)
@@ -277,33 +252,36 @@ class systolic_compute_is:
 
                 self.row_used_fold.append(row_used)
                 self.col_used_fold.append(col_used)
+        return folds
 
-                if fr == 0 and fc == 0:
-                    self.ifmap_demand_matrix = this_fold_demand
-                else:
-                    self.ifmap_demand_matrix = \
-                        np.concatenate((self.ifmap_demand_matrix, this_fold_demand), axis=0)
+    #
+    def get_filter_demand_folds(self):
+        """
+        Method to get the filter demand of each fold.
+        """
+        assert self.params_set_flag, 'Parameters are not set'
 
-        # Skew is not needed in IFMAP for IS
+        if self.filter_demand_folds is None:
+            self.filter_demand_folds = self.describe_filter_demand()
+        return self.filter_demand_folds
 
     #
     def create_filter_demand_mat(self):
         """
         Method to create filter demand matrix.
         """
-        assert self.params_set_flag, 'Parameters are not set'
+        self.filter_demand_matrix = concatenate_folds(self.get_filter_demand_folds())
 
-        inter_fold_gap_prefix = self.arr_row
-        inter_fold_gap_prefix_mat = np.ones((inter_fold_gap_prefix, self.arr_row)) * -1
-
-        inter_fold_gap_suffix = self.arr_col - 1
-        inter_fold_gap_suffix_mat = np.ones((inter_fold_gap_suffix, self.arr_row)) * -1
-
+    #
+    def describe_filter_demand(self):
+        """
+        Method to describe the filter demand of each fold.
+        """
+        folds = []
         for fc in range(self.col_fold):
             for fr in range(self.row_fold):
                 row_start_id = fr * self.arr_row
                 row_end_idx = min(row_start_id + self.arr_row, self.Sr)
-                delta = self.arr_row - (row_end_idx - row_start_id)
 
                 # Indexing the cols with row start and row end idx are correct
                 # See the comment on ifmap_prefetch generation
@@ -311,70 +289,88 @@ class systolic_compute_is:
                 this_fold_demand = np.transpose(this_fold_demand)
                 self.filter_reads += this_fold_demand.shape[0] * this_fold_demand.shape[1]
 
-                # Take into account under utilization
-                if delta > 0:
-                    null_req_mat = np.ones((self.T, delta)) * -1
-                    this_fold_demand = np.concatenate((this_fold_demand, null_req_mat), axis=1)
+                # The prefix accounts for the cycles for weights to load, the suffix for the
+                # cycles for final output to drain out
+                # The skew reflects the systolic pipeline fill
+                folds.append(demand_fold(this_fold_demand, width=self.arr_row,
+                                         prefix=self.arr_row, suffix=self.arr_col - 1, skew=True))
+        return folds
 
-                # Account for the cycles for weights to load
-                this_fold_demand = np.concatenate((inter_fold_gap_prefix_mat, this_fold_demand),
-                                                  axis=0)
+    #
+    def get_ofmap_demand_folds(self):
+        """
+        Method to get the OFMAP demand of each fold.
+        """
+        assert self.params_set_flag, 'Parameters are not set'
 
-                # Account for the cycles for final output to drain out
-                this_fold_demand = np.concatenate((this_fold_demand, inter_fold_gap_suffix_mat),
-                                                  axis=0)
-
-                # Add skew to the IFMAP demand matrix to reflect systolic pipeline fill
-                this_fold_demand = skew_matrix(this_fold_demand)
-
-                if fr == 0 and fc == 0:
-                    self.filter_demand_matrix = this_fold_demand
-                else:
-                    self.filter_demand_matrix = \
-                        np.concatenate((self.filter_demand_matrix, this_fold_demand), axis=0)
-    # END of filter demand generation
+        if self.ofmap_demand_folds is None:
+            self.ofmap_demand_folds = self.describe_ofmap_demand()
+        return self.ofmap_demand_folds
 
     #
     def create_ofmap_demand_mat(self):
         """
         Method to create OFMAP demand matrix.
         """
-        assert self.params_set_flag, 'Parameters are not set'
+        self.ofmap_demand_matrix = concatenate_folds(self.get_ofmap_demand_folds())
 
-        inter_fold_gap_prefix = 2 * self.arr_row - 1
-        inter_fold_gap_prefix_mat = np.ones((inter_fold_gap_prefix, self.arr_col)) * -1
-
+    #
+    def describe_ofmap_demand(self):
+        """
+        Method to describe the OFMAP demand of each fold.
+        """
+        folds = []
         for fc in range(self.col_fold):
             for fr in range(self.row_fold):
                 col_start_id = fc * self.arr_col
                 col_end_idx = min(col_start_id + self.arr_col, self.Sc)
-                col_delta = self.arr_col - (col_end_idx - col_start_id)
 
                 this_fold_demand = self.ofmap_op_mat[col_start_id: col_end_idx, :]
                 this_fold_demand = np.transpose(this_fold_demand)
                 self.ofmap_writes += this_fold_demand.shape[0] * this_fold_demand.shape[1]
 
-                # Adding null requests when there is under utilization ie. no mapping along a few
-                # rows or cols
-                if col_delta > 0:
-                    null_req_mat = np.ones((self.T, col_delta)) * -1
-                    this_fold_demand = np.concatenate((this_fold_demand, null_req_mat), axis=1)
-
-                # Now add the prefix matrix
-                # These are the null demands to account for when the operands are streamed in
+                # The prefix has the null demands to account for when the operands are streamed in
                 # and the OFMAPS are not ready
-                this_fold_demand = np.concatenate((inter_fold_gap_prefix_mat, this_fold_demand),
-                                                  axis=0)
+                # The skew reflects the systolic pipeline fill
+                folds.append(demand_fold(this_fold_demand, width=self.arr_col,
+                                         prefix=2 * self.arr_row - 1, skew=True))
+        return folds
 
-                # Add skew to the OFMAP demand matrix to reflect systolic pipeline fill
-                this_fold_demand = skew_matrix(this_fold_demand)
+    #
+    def demand_folds_ready(self):
+        """
+        Method to check if the demand of all the operands, and with it the metrics, is known.
+        """
+        return self.ifmap_demand_folds is not None and self.filter_demand_folds is not None \
+               and self.ofmap_demand_folds is not None
 
-                if fr == 0 and fc == 0:
-                    self.ofmap_demand_matrix = this_fold_demand
-                else:
-                    self.ofmap_demand_matrix = \
-                        np.concatenate((self.ofmap_demand_matrix, this_fold_demand), axis=0)
-    # END of OFMAP demand generation
+    #
+    def get_demand_stream(self):
+        """
+        Method to get the ifmap, filter and ofmap demand as a stream of cycles, without creating
+        the demand matrices.
+        """
+        return demand_stream(self.get_ifmap_demand_folds(), self.get_filter_demand_folds(),
+                             self.get_ofmap_demand_folds())
+
+    #
+    def release_matrices(self):
+        """
+        Method to free the matrices of the layer. The metrics stay available. Operands that are
+        numpy arrays are freed as well; then the matrices cannot be created again.
+        """
+        for name in ('ifmap_prefetch_matrix', 'filter_prefetch_matrix', 'ifmap_demand_matrix',
+                     'filter_demand_matrix', 'ofmap_demand_matrix'):
+            setattr(self, name, np.zeros((1, 1)))
+        self.prefetch_mat_ready_flag = False
+        self.demand_mat_ready_flag = False
+
+        if isinstance(self.ifmap_op_mat, np.ndarray):
+            for name in ('ifmap_op_mat', 'filter_op_mat', 'ofmap_op_mat', 'ifmap_op_mat_trans'):
+                setattr(self, name, np.zeros((1, 1)))
+            self.ifmap_demand_folds = []
+            self.filter_demand_folds = []
+            self.ofmap_demand_folds = []
 
     #
     def get_ifmap_prefetch_mat(self):
@@ -451,7 +447,7 @@ class systolic_compute_is:
         """
         Method to get average mapping efficincy on the systolic array.
         """
-        assert self.demand_mat_ready_flag, 'Computes not ready yet'
+        assert self.demand_folds_ready(), 'Computes not ready yet'
 
         agg = sum(self.mapping_efficiency_per_fold)
         num = len(self.mapping_efficiency_per_fold)
@@ -465,7 +461,7 @@ class systolic_compute_is:
         """
         Method to get average compute utilization on the systolic array.
         """
-        assert self.demand_mat_ready_flag, 'Computes not ready yet'
+        assert self.demand_folds_ready(), 'Computes not ready yet'
 
         agg = sum(self.compute_utility_per_fold)
         num = len(self.compute_utility_per_fold)
@@ -479,7 +475,7 @@ class systolic_compute_is:
         """
         Method to get IFMAP read requests.
         """
-        assert self.demand_mat_ready_flag, 'Computes not ready yet'
+        assert self.demand_folds_ready(), 'Computes not ready yet'
         return self.ifmap_reads
 
     #
@@ -487,7 +483,7 @@ class systolic_compute_is:
         """
         Method to get filter read requests.
         """
-        assert self.demand_mat_ready_flag, 'Computes not ready yet'
+        assert self.demand_folds_ready(), 'Computes not ready yet'
         return self.filter_reads
 
     #
@@ -495,7 +491,7 @@ class systolic_compute_is:
         """
         Method to get OFMAP write requests.
         """
-        assert self.demand_mat_ready_flag, 'Computes not ready yet'
+        assert self.demand_folds_ready(), 'Computes not ready yet'
         return self.ofmap_writes
 
     # get pe action counts (for Accelergy energy estimation)
@@ -563,26 +559,3 @@ class systolic_compute_is:
                 ofmap_write_action_count += ofmap_write_action_count_fold
                 ofmap_read_action_count += ofmap_read_action_count_fold
         return ofmap_write_action_count, ofmap_read_action_count
-
-
-#
-def skew_matrix(input_matrix_np):
-    """
-    Method to add skew to the input matix to maintain systolic array flow.
-    Example:
-        Input matrix:
-        1 1 1 1 1 1 1 1 1
-
-        Output matrix:
-            1 1 1
-          1 1 1
-        1 1 1
-    """
-    rows, cols = input_matrix_np.shape
-
-    out_matrix_np = np.full((rows + cols - 1, cols), -1, dtype=input_matrix_np.dtype)
-
-    for c in range(cols):
-        out_matrix_np[c:c + rows, c] = input_matrix_np[:, c]
-
-    return out_matrix_np

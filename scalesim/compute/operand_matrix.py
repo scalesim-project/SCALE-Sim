@@ -9,6 +9,7 @@ import math
 from scalesim.topology_utils import topologies as topoutil
 from scalesim.layout_utils import layouts as layoututil
 from scalesim.scale_config import scale_config as cfg
+from scalesim.compute.demand_stream import address_matrix
 
 
 class operand_matrix(object):
@@ -116,10 +117,7 @@ class operand_matrix(object):
             = self.config.get_offsets()
 
         # Address matrices: This is needed to take into account the updated dimensions
-        self.ifmap_addr_matrix = \
-            np.ones((self.ofmap_px_per_filt * self.batch_size, self.conv_window_size), dtype='>i4')
-        self.filter_addr_matrix = np.ones((self.conv_window_size, self.num_filters), dtype='>i4')
-        self.ofmap_addr_matrix = np.ones((self.ofmap_px_per_filt, self.num_filters), dtype='>i4')
+        self.release_matrices()
         self.params_set_flag = True
 
         # TODO: This should be called from top level
@@ -133,6 +131,41 @@ class operand_matrix(object):
         #    message = err_prefix + 'Address Matrices not created. Exiting!'
         #    print(message)
         #    return False, None, None, None
+
+    #
+    def release_matrices(self):
+        """
+        Method to free the operand matrices. Until they are created (again), there are only
+        placeholders of the right dimensions, filled with ones, that take no memory.
+        """
+        one = np.ones((), dtype='>i4')
+        self.ifmap_addr_matrix = np.broadcast_to(
+            one, (self.ofmap_px_per_filt * self.batch_size, self.conv_window_size))
+        self.filter_addr_matrix = np.broadcast_to(one, (self.conv_window_size, self.num_filters))
+        self.ofmap_addr_matrix = np.broadcast_to(one, (self.ofmap_px_per_filt, self.num_filters))
+        self.ifmap_addr_matrix_original = self.ifmap_addr_matrix
+        self.matrices_ready_flag = False
+
+    #
+    def get_operands(self):
+        """
+        Method to get the IFMAP, filter and OFMAP operand matrices for the compute simulation.
+        They compute their addresses when these are used, so they take no memory. With sparsity,
+        the matrices depend on each other and are created as numpy arrays.
+        """
+        assert self.params_set_flag, 'Parameters not set yet. Run set_params()'
+
+        if self.config.sparsity_support:
+            _, ifmap_op_mat = self.get_ifmap_matrix()
+            _, filter_op_mat = self.get_filter_matrix()
+            _, ofmap_op_mat = self.get_ofmap_matrix()
+            return ifmap_op_mat, filter_op_mat, ofmap_op_mat
+
+        ofmap_px, window = range(self.ofmap_px_per_filt), range(int(self.conv_window_size))
+        filters = range(int(self.num_filters))
+        return address_matrix(self.calc_ifmap_elem_addr, ofmap_px, window), \
+               address_matrix(self.calc_filter_elem_addr, window, filters), \
+               address_matrix(self.calc_ofmap_elem_addr, ofmap_px, filters)
 
     # top level function to create the operand matrices
     def create_operand_matrices(self):
@@ -170,14 +203,10 @@ class operand_matrix(object):
             print(message)
             return -1
 
-        row_indices = np.arange(self.batch_size * self.ofmap_px_per_filt)
-        col_indices = np.arange(self.conv_window_size)
+        row_indices = np.expand_dims(np.arange(self.batch_size * self.ofmap_px_per_filt), axis=1)
+        col_indices = np.expand_dims(np.arange(self.conv_window_size), axis=0)
 
-        # Create 2D index arrays using meshgrid
-        i, j = np.meshgrid(row_indices, col_indices, indexing='ij')
-
-        # Call calc_ifmap_elem_addr_numpy with 2D index arrays
-        self.ifmap_addr_matrix = self.calc_ifmap_elem_addr(i, j)
+        self.ifmap_addr_matrix = self.calc_ifmap_elem_addr(row_indices, col_indices)
         self.ifmap_addr_matrix_original = self.ifmap_addr_matrix
   
         if self.config.sparsity_support:
@@ -194,7 +223,8 @@ class operand_matrix(object):
     # logic to translate ifmap into matrix fed into systolic array MACs
     def calc_ifmap_elem_addr(self, i, j):
         """
-        Method to calculate the address of an IFMAP element.
+        Method to calculate the address of an IFMAP element. The indices are arrays that broadcast
+        against each other.
         """
         offset = self.ifmap_offset
         ifmap_rows = self.ifmap_rows
@@ -213,13 +243,9 @@ class operand_matrix(object):
         c_col, c_ch = np.divmod(k, channel)
 
         valid_indices = np.logical_and(c_row + i_row < ifmap_rows, c_col + i_col < ifmap_cols)
-        ifmap_px_addr = np.full(i.shape, -1)
-        if valid_indices.any():
-            internal_address = (c_row[valid_indices] * ifmap_cols + c_col[valid_indices]) * \
-                               channel + c_ch[valid_indices]
-            ifmap_px_addr[valid_indices] = internal_address + window_addr[valid_indices] + offset
+        internal_address = (c_row * ifmap_cols + c_col) * channel + c_ch
 
-        return ifmap_px_addr
+        return np.where(valid_indices, internal_address + window_addr + offset, -1)
 
     # creates the ofmap operand
     def create_ofmap_matrix(self):

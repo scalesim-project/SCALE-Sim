@@ -11,6 +11,7 @@ from scalesim.compute.compression import compression as cp
 from scalesim.scale_config import scale_config as cfg
 from scalesim.topology_utils import topologies as topo
 from scalesim.layout_utils import layouts as layout
+from scalesim.compute.demand_stream import array_order
 from scalesim.compute.operand_matrix import operand_matrix as opmat
 from scalesim.compute.systolic_compute_os import systolic_compute_os
 from scalesim.compute.systolic_compute_ws import systolic_compute_ws
@@ -99,6 +100,10 @@ class single_layer_sim:
         self.memory_system_ready_flag = False
         self.runs_ready = False
         self.report_items_ready = False
+
+        # Where the traces go during the run
+        self.trace_top_path = None
+        self.discard_traces = False
 
         # Layout Modeling
         self.using_ifmap_custom_layout = True
@@ -204,16 +209,14 @@ class single_layer_sim:
         # 1. Setup and the get the demand from compute system
 
         # 1.1 Get the operand matrices
-        _, ifmap_op_mat = self.op_mat_obj.get_ifmap_matrix()
-        _, filter_op_mat = self.op_mat_obj.get_filter_matrix()
-        _, ofmap_op_mat = self.op_mat_obj.get_ofmap_matrix()
+        ifmap_op_mat, filter_op_mat, ofmap_op_mat = self.op_mat_obj.get_operands()
 
         # 1.2 Calculate the storage occupied by filter and its metadata
         self.calculate_filter_metadata_storage(filter_op_mat)
         self.num_compute = self.topo.get_layer_num_ofmap_px(self.layer_id) \
                            * self.topo.get_layer_window_size(self.layer_id)
 
-        # 1.3 Get the prefetch matrices for both operands
+        # 1.3 Set up the compute system
         if self.dataflow == 'ws':
             self.compute_system.set_params(config_obj=self.config,
                                            ifmap_op_mat=ifmap_op_mat,
@@ -229,18 +232,23 @@ class single_layer_sim:
                                            filter_op_mat=filter_op_mat,
                                            ofmap_op_mat=ofmap_op_mat)
 
-        # 1.4 Get the no compute demand matrices from for 2 operands and the output
-        ifmap_prefetch_mat, filter_prefetch_mat = self.compute_system.get_prefetch_matrices()
+        # 1.4 Get the order in which both operands are prefetched
+        ifmap_prefetch_order, filter_prefetch_order = self.compute_system.get_prefetch_orders()
 
         # 1.4 Get the customed layout for ifmap and filter when it's being specified.
         if self.using_ifmap_custom_layout:
-            ifmap_prefetch_mat = self.op_mat_obj.get_ifmap_prefetch_matrix_custom_layout()
+            ifmap_prefetch_order = \
+                array_order(self.op_mat_obj.get_ifmap_prefetch_matrix_custom_layout())
         if self.using_filter_custom_layout:
-            filter_prefetch_mat = self.op_mat_obj.get_filter_prefetch_matrix_custom_layout()
+            filter_prefetch_order = \
+                array_order(self.op_mat_obj.get_filter_prefetch_matrix_custom_layout())
     
-        ifmap_demand_mat, filter_demand_mat, ofmap_demand_mat = self.compute_system.get_demand_matrices()
+        # 1.5 Get the demand for the 2 operands and the output. It is generated a few cycles at a
+        # time while the memory system services it; the matrices of a large layer do not fit in
+        # memory
+        demand = self.compute_system.get_demand_stream()
 
-        # 1.5 Get PE action counts for Accelergy energy estimation
+        # 1.6 Get PE action counts for Accelergy energy estimation
         self.ifmap_write_action_count, self.ifmap_read_action_count, self.filter_write_action_count, self.filter_read_action_count, \
             self.ofmap_write_action_count, self.ofmap_read_action_count = self.compute_system.get_pe_action_count()
         #print('DEBUG: Compute operations done')
@@ -303,17 +311,52 @@ class single_layer_sim:
                     topo=self.topo
             )
 
-        # 2.2 Install the prefetch matrices to the read buffers to finish setup
+        # 2.2 Install the prefetch orders to the read buffers to finish setup
         if self.config.use_user_dram_bandwidth() :
-            self.memory_system.set_read_buf_prefetch_matrices(
-                                                        ifmap_prefetch_mat=ifmap_prefetch_mat,
-                                                        filter_prefetch_mat=filter_prefetch_mat
-                                                             )
-        self.memory_system.service_memory_requests(ifmap_demand_mat,
-                                                    filter_demand_mat,
-                                                    ofmap_demand_mat)
+            self.memory_system.set_read_buf_prefetch_orders(ifmap_prefetch_order,
+                                                            filter_prefetch_order)
+
+        # 2.3 Write the traces to their files during the run, or not at all
+        if self.trace_top_path is not None:
+            self.memory_system.set_trace_dir(self.get_trace_dir(self.trace_top_path))
+        elif self.discard_traces:
+            self.memory_system.discard_traces()
+
+        self.memory_system.service_demand_stream(demand)
 
         self.runs_ready = True
+
+    #
+    def set_trace_output(self, top_path=None):
+        """
+        Method to choose what happens to the traces, before run(). With a path, they are written
+        to the files that save_traces() creates there while the simulation runs. Without one, they
+        are not stored. If this method is not called, the traces are kept in memory until
+        save_traces() writes them.
+        """
+        self.trace_top_path = top_path
+        self.discard_traces = top_path is None
+
+    #
+    def get_trace_dir(self, top_path):
+        """
+        Method to get the directory with the traces of this layer.
+        """
+        return top_path + '/layer' + str(self.layer_id)
+
+    #
+    def release_matrices(self):
+        """
+        Method to free the memory that this layer needed for its simulation, after it has
+        calculated the report data. A network has many layers, and they are all kept until the
+        reports are written.
+        """
+        if not self.report_items_ready:
+            self.calc_report_data()
+
+        self.op_mat_obj.release_matrices()
+        self.compute_system.release_matrices()
+        self.memory_system.release_buffers()
 
     # Run the Accelergy energy model to generate REPEAT_CYCLE.csv
     def run_energy_model(self, top_path):
@@ -326,11 +369,12 @@ class single_layer_sim:
     # This will write the traces
     def save_traces(self, top_path):
         """
-        Method to save SRAM and DRAM traces for ifmap, filter and ofmap matrices.
+        Method to save SRAM and DRAM traces for ifmap, filter and ofmap matrices. Traces that have
+        been written to this path during the run (see set_trace_output) are complete already.
         """
         assert self.params_set_flag, 'Parameters are not set'
 
-        dir_name = top_path + '/layer' + str(self.layer_id)
+        dir_name = self.get_trace_dir(top_path)
         os.makedirs(dir_name, exist_ok=True)
 
         ifmap_sram_filename = dir_name +  '/IFMAP_SRAM_TRACE.csv'

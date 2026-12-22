@@ -4,9 +4,10 @@ Double buffer read memory implementation
 # TODO: Verification Pending
 import math
 import numpy as np
-from tqdm import tqdm
 
+from scalesim.compute.demand_stream import array_order, order_windows
 from scalesim.memory.read_port import read_port
+from scalesim.memory.trace_store import trace_store
 
 
 class read_buffer:
@@ -37,7 +38,10 @@ class read_buffer:
         self.sram_bandwidth = 100               # words per SRAM line (layout modeling)
 
         # Status of the buffer
-        self.hashed_buffer = {}
+        self.line_starts = np.zeros(1, dtype=np.int64)  # where each line starts in fetch_order
+        self.hashed_buffer = {}                 # layout modeling: contents of the active lines
+        self.active_places = {}                 # layout modeling: address -> (line, position)
+        self.active_addresses = {-1}            # addresses in the active buffer
         self.num_lines = 0
         self.num_active_buf_lines = 1
         self.num_prefetch_buf_lines = 1
@@ -45,7 +49,7 @@ class read_buffer:
         self.prefetch_buffer_set_limits = []
 
         # Variables to enable prefetching
-        self.fetch_matrix = np.ones((1, 1))
+        self.fetch_order = array_order(np.ones((1, 1)))
         self.last_prefetch_cycle = -1
         self.next_line_prefetch_idx = 0
         self.next_col_prefetch_idx = 0
@@ -53,8 +57,8 @@ class read_buffer:
         # Access counts
         self.num_access = 0
 
-        # Trace matrix
-        self.trace_matrix = np.ones((1, 1))
+        # Trace of the DRAM requests
+        self.trace = trace_store()
 
         # Flags
         self.active_buf_full_flag = False
@@ -126,12 +130,14 @@ class read_buffer:
         self.sram_bandwidth = 100  # words per SRAM line (layout modeling)
 
         # Status of the buffer
+        self.line_starts = np.zeros(1, dtype=np.int64)
         self.hashed_buffer = {}
+        self.active_addresses = {-1}
         self.active_buffer_set_limits = []
         self.prefetch_buffer_set_limits = []
 
         # Variables to enable prefetching
-        self.fetch_matrix = np.ones((1, 1))
+        self.fetch_order = array_order(np.ones((1, 1)))
         self.last_prefetch_cycle = -1
         self.next_line_prefetch_idx = 0
         self.next_col_prefetch_idx = 0
@@ -139,8 +145,8 @@ class read_buffer:
         # Access counts
         self.num_access = 0
 
-        # Trace matrix
-        self.trace_matrix = np.ones((1, 1))
+        # Trace of the DRAM requests
+        self.trace = trace_store()
 
         # Flags
         self.active_buf_full_flag = False
@@ -156,62 +162,68 @@ class read_buffer:
         # The operand matrix determines what to pre-fetch into both active and prefetch buffers
         # In 'user' mode, this will be set in the set_params
 
-        num_elems = fetch_matrix_np.shape[0] * fetch_matrix_np.shape[1]
-        num_lines = int(math.ceil(num_elems / self.req_gen_bandwidth))
-        self.fetch_matrix = np.ones((num_lines, self.req_gen_bandwidth)) * -1
+        self.set_fetch_order(array_order(fetch_matrix_np))
 
-        # Put stuff into the fetch matrix
-        # This is done to ensure that there is no shape mismatch
-        # Not sure if this is the optimal way to do it or not
-        for i in range(num_elems):
-            src_row = math.floor(i / fetch_matrix_np.shape[1])
-            src_col = math.floor(i % fetch_matrix_np.shape[1])
+    #
+    def set_fetch_order(self, fetch_order):
+        """
+        Method to set the addresses to prefetch from the DRAM, in this order. This is a
+        'prefetch_order' or an 'array_order'.
+        """
+        self.fetch_order = fetch_order
 
-            dest_row = math.floor(i / self.req_gen_bandwidth)
-            dest_col = math.floor(i % self.req_gen_bandwidth)
-
-            self.fetch_matrix[dest_row][dest_col] = fetch_matrix_np[src_row][src_col]
-
-        # Once the fetch matrices are set, populate the data structure for faster lookups and
+        # Once the fetch order is set, populate the data structure for faster lookups and
         # servicing
         self.prepare_hashed_buffer()
+
+    #
+    @property
+    def fetch_matrix(self):
+        """
+        The addresses to prefetch, with the words of one cycle of the DRAM interface in each row.
+        The last row is filled up with null requests (-1).
+        """
+        num_lines = int(math.ceil(self.fetch_order.size / self.req_gen_bandwidth))
+        return self._read_fetch_order(0, num_lines * self.req_gen_bandwidth).reshape(
+            (num_lines, self.req_gen_bandwidth))
+
+    #
+    def _read_fetch_order(self, start, stop):
+        """
+        Method to get the addresses at indices start to stop - 1 of the fetch order. There are
+        null requests (-1) after its end.
+        """
+        addresses = self.fetch_order.read(start, min(stop, self.fetch_order.size))
+        missing = stop - start - addresses.size
+        return np.concatenate((addresses, np.full(missing, -1, dtype=addresses.dtype)))
 
     #
     def prepare_hashed_buffer(self):
         # layout modeling: hashed_buffer is being modified to serve as on-chip buffer.
         """
-        Method to convert the fetch matrix into a hashed buffer for fast lookups.
+        Method to divide the fetch order into lines for fast lookups. A line has a fixed number
+        of addresses; null requests (-1) do not count. Only the start of each line is stored here:
+        the contents of a line are looked up when it enters the active buffer.
         """
         elems_per_set = math.ceil(self.total_size_elems / 100)
         if self.enable_layout_evaluation:
             elems_per_set = self.sram_bandwidth
-        
-        prefetch_rows = self.fetch_matrix.shape[0]
-        prefetch_cols = self.fetch_matrix.shape[1]
 
-        line_id = 0
-        elem_ctr = 0
-        current_line = set()
-
-        for r in range(prefetch_rows):
-            for c in range(prefetch_cols):
-                elem = self.fetch_matrix[r][c]
-
-                if not elem == -1:
-                    current_line.add(elem)
-                    elem_ctr += 1
-
-                if not elem_ctr < elems_per_set:    # ie > or =
-                    self.hashed_buffer[line_id] = current_line
-                    line_id += 1
-                    elem_ctr = 0
-                    current_line = set()        # new set
-
-        self.hashed_buffer[line_id] = current_line
+        line_starts = [np.zeros(1, dtype=np.int64)]
+        num_seen = 0
+        for start, addresses in order_windows(self.fetch_order):
+            positions = np.flatnonzero(addresses != -1) + start
+            # A line ends with every elems_per_set-th address
+            first_end = elems_per_set - 1 - num_seen % elems_per_set
+            # (the sum is a new array, so 'positions' is not kept)
+            line_starts.append(positions[first_end::elems_per_set] + 1)
+            num_seen += positions.size
+        # The addresses after the last full line are a line as well, even if there are none
+        self.line_starts = np.concatenate(line_starts)
+        num_lines = self.line_starts.size
 
         max_num_active_buf_lines = int(math.ceil(self.active_buf_size / elems_per_set))
         max_num_prefetch_buf_lines = int(math.ceil(self.prefetch_buf_size / elems_per_set))
-        num_lines = line_id + 1
 
         if num_lines > max_num_active_buf_lines:
             self.num_active_buf_lines = max_num_active_buf_lines
@@ -229,53 +241,61 @@ class read_buffer:
         self.hashed_buffer_valid = True
 
     #
+    def _addresses_in_lines(self, start_id, end_id):
+        """
+        Method to get the addresses in lines start_id to end_id - 1 of the fetch order.
+        """
+        if start_id >= end_id:
+            return []
+        start = int(self.line_starts[start_id])
+        end = int(self.line_starts[end_id]) if end_id < self.num_lines else self.fetch_order.size
+        addresses = self.fetch_order.read(start, end)
+        return addresses[addresses != -1].tolist()
+
+    #
+    def load_active_buffer(self):
+        """
+        Method to look up the contents of the lines that are in the active buffer now.
+        """
+        start_id, end_id = self.active_buffer_set_limits
+        if start_id < end_id:
+            line_ranges = [(start_id, end_id)]
+        else:
+            line_ranges = [(start_id, self.num_lines), (0, end_id)]
+
+        if not self.enable_layout_evaluation:
+            # A null request (-1) always counts as served
+            self.active_addresses = {-1}
+            for first, last in line_ranges:
+                self.active_addresses.update(self._addresses_in_lines(first, last))
+            return
+
+        # Layout modeling needs the place of each address: the first active line that has it, and
+        # its position in this line
+        lines = {}
+        for first, last in line_ranges:
+            for line_id in range(first, last):
+                if line_id in self.hashed_buffer:
+                    lines[line_id] = self.hashed_buffer[line_id]
+                else:
+                    this_set = set(self._addresses_in_lines(line_id, line_id + 1))
+                    lines[line_id] = {addr: (line_id, idx) for idx, addr in enumerate(this_set)}
+        self.hashed_buffer = lines
+        self.active_places = {}
+        for line_id in reversed(lines):
+            self.active_places.update(lines[line_id])
+
+    #
     def active_buffer_hit(self, addr):
         """
-        Method to check if the address is hit or miss in the active read buffer.
+        Method to check if the address is hit or miss in the active read buffer. With layout
+        modeling, it returns the line and the position of the address, or (-1, -1) for a miss.
         """
         assert self.active_buf_full_flag, 'Active buffer is not ready yet'
 
-        start_id, end_id = self.active_buffer_set_limits
         if self.enable_layout_evaluation:
-          if start_id < end_id:
-              for line_id in range(start_id, end_id):
-                  this_set = self.hashed_buffer[line_id]      # O(1) --> accessing hash
-                  if addr in this_set:                        # Checking in a set(), O(1) lookup
-                      return line_id, list(this_set).index(addr)
-
-          else:
-              for line_id in range(start_id, self.num_lines):
-                  this_set = self.hashed_buffer[line_id]  # O(1) --> accessing hash
-                  if addr in this_set:  # Checking in a set(), O(1) lookup
-                      return line_id, list(this_set).index(addr)
-
-              for line_id in range(end_id):
-                  this_set = self.hashed_buffer[line_id]  # O(1) --> accessing hash
-                  if addr in this_set:  # Checking in a set(), O(1) lookup
-                      return line_id, list(this_set).index(addr)
-          # Fixing for ISSUE #14
-          # return True
-          return -1, -1
-        else:
-          if start_id < end_id:
-              for line_id in range(start_id, end_id):
-                  this_set = self.hashed_buffer[line_id]      # O(1) --> accessing hash
-                  if addr in this_set:                        # Checking in a set(), O(1) lookup
-                      return True
-
-          else:
-              for line_id in range(start_id, self.num_lines):
-                  this_set = self.hashed_buffer[line_id]  # O(1) --> accessing hash
-                  if addr in this_set:  # Checking in a set(), O(1) lookup
-                      return True
-
-              for line_id in range(end_id):
-                  this_set = self.hashed_buffer[line_id]  # O(1) --> accessing hash
-                  if addr in this_set:  # Checking in a set(), O(1) lookup
-                      return True
-          # Fixing for ISSUE #14
-          # return True
-          return False
+            return self.active_places.get(addr, (-1, -1))
+        return addr in self.active_addresses
 
     #
     def service_reads(self,
@@ -292,118 +312,125 @@ class read_buffer:
         #        If hit, return with hit latency
         #        Else, make the contents of prefetch buffer as active and then check
         #              finish till an ongoing prefetch is done before reassiging prefetch buffer
+        cycles = np.asarray(incoming_cycles_arr).reshape(-1).tolist()
+        requests = np.asarray(incoming_requests_arr_np)
+
         dram_stall_cycles = 0
         if not self.active_buf_full_flag:
-            start_cycle = incoming_cycles_arr[0][0]
             # Needs to use the entire operand matrix
             # keeping in mind the tile order and everything
-            dram_stall_cycles = self.prefetch_active_buffer(start_cycle=start_cycle)
+            dram_stall_cycles = self.prefetch_active_buffer(start_cycle=cycles[0])
+        if not self.use_ramulator_trace:
+            dram_stall_cycles = 0
 
         out_cycles_arr = []
         offset = self.hit_latency
+        for cycle, request_line in zip(cycles, requests):
+            if self.enable_layout_evaluation:
+                offset = self._service_line_with_layout(cycle, request_line.tolist(), offset)
+            else:
+                offset = self._service_line(cycle, request_line.tolist(), offset)
+            out_cycles_arr.append(cycle + offset + dram_stall_cycles)
+
+        return np.asarray(out_cycles_arr).reshape((len(out_cycles_arr), 1))
+
+    #
+    def service_read_line(self, cycle, request_line):
+        """
+        Method to service the read requests of one cycle, given as a list of addresses. It returns
+        the cycle in which they are served. This is service_reads() for a single cycle, without
+        the overhead of numpy arrays.
+        """
+        dram_stall_cycles = 0
+        if not self.active_buf_full_flag:
+            dram_stall_cycles = self.prefetch_active_buffer(start_cycle=cycle)
+        if not self.use_ramulator_trace:
+            dram_stall_cycles = 0
+
         if self.enable_layout_evaluation:
-          for i in tqdm(range(incoming_requests_arr_np.shape[0]), disable=True):
-              cycle = incoming_cycles_arr[i]
-              # Fixing for ISSUE #14
-              # request_line = set(incoming_requests_arr_np[i]) #shaves off a few seconds
-              request_line = incoming_requests_arr_np[i]
-
-              concurrent_line_addr = [[] for _ in range(self.num_bank)] # bank conflict modeling
-              for addr in request_line:
-                  if addr == -1:
-                      continue
-
-                  # if addr not in self.active_buffer_contents: #this is super slow!!!
-                  # Fixing for ISSUE #14
-                  # if not self.active_buffer_hit(addr):  # --> While loop ensures multiple prefetches if needed
-                  line_addr, column_addr = self.active_buffer_hit(addr)
-                  while line_addr == -1:
-                      self.new_prefetch()
-                      potential_stall_cycles = self.last_prefetch_cycle - (cycle + offset)
-
-                      if potential_stall_cycles > 0:
-                          offset += potential_stall_cycles
-                      line_addr, column_addr = self.active_buffer_hit(addr)
-                  
-                  # Layout Modeling 1 -- data mapping to multiple bank 
-                  # The 2D array is interleaved mapped to multiple banks. 
-                  # e.g. (interleave mapping) addr 0 -> bank 0; addr 1 -> bank 1; addr 2 -> bank 2 ...
-                  # instead of (contiguous mapping) addr 0,...,lines in a bank - 1 -> bank 0.
-                  # because data access in compiled layout turns to be contiguious, which accesses the continuous addresses.
-                  # In (contiguous mapping), such multi-bank mapping would result in more bank conflict slowdown.
-                  bank_id = column_addr // self.bw_per_bank
-                  assert bank_id < self.num_bank, f"bank id = {bank_id} for column_addr = {column_addr} needs to be smaller than total number of bank = {self.num_bank}"
-                  if line_addr not in concurrent_line_addr[bank_id]:
-                      concurrent_line_addr[bank_id].append(line_addr)
-              max_line_request_among_all_banks = 0
-              for bank_id in range(self.num_bank):
-                  max_line_request_among_all_banks = max(len(concurrent_line_addr[bank_id]), max_line_request_among_all_banks)
-              offset += math.ceil(max_line_request_among_all_banks/self.num_port) - 1
-              if self.use_ramulator_trace == True:
-                  out_cycles = cycle + offset + dram_stall_cycles
-              else:
-                  out_cycles = cycle + offset
-              out_cycles_arr.append(out_cycles)
-
-          out_cycles_arr_np = np.asarray(out_cycles_arr).reshape((len(out_cycles_arr), 1))
-
-          return out_cycles_arr_np
-        
+            offset = self._service_line_with_layout(cycle, request_line, self.hit_latency)
         else:
-          for i in tqdm(range(incoming_requests_arr_np.shape[0]), disable=True):
-              cycle = incoming_cycles_arr[i]
-              # Fixing for ISSUE #14
-              # request_line = set(incoming_requests_arr_np[i]) #shaves off a few seconds
-              request_line = incoming_requests_arr_np[i]
+            offset = self._service_line(cycle, request_line, self.hit_latency)
+        return cycle + offset + dram_stall_cycles
 
-              for addr in request_line:
-                  if addr == -1:
-                      continue
+    #
+    def _wait_for_prefetch(self, cycle, offset):
+        """
+        Method to make a new prefetch. It returns the new offset between the cycle of a request
+        and the cycle in which it is served.
+        """
+        self.new_prefetch()
+        potential_stall_cycles = self.last_prefetch_cycle - (cycle + offset)
+        if potential_stall_cycles > 0:
+            offset += potential_stall_cycles
+        return offset
 
-                  # if addr not in self.active_buffer_contents: #this is super slow!!!
-                  # Fixing for ISSUE #14
-                  # if not self.active_buffer_hit(addr):  # --> While loop ensures multiple prefetches if needed
-                  while not self.active_buffer_hit(addr):
-                      self.new_prefetch()
-                      potential_stall_cycles = self.last_prefetch_cycle - (cycle + offset)
-                      if potential_stall_cycles > 0:
-                          offset += potential_stall_cycles
-                    
-              if self.use_ramulator_trace == True:
-                  out_cycles = cycle + offset + dram_stall_cycles
-              else:
-                  out_cycles = cycle + offset
-              out_cycles_arr.append(out_cycles)
+    #
+    def _service_line(self, cycle, request_line, offset):
+        """
+        Method to service the requests of one cycle. It returns the new offset.
+        """
+        # Most of the time all the addresses are in the active buffer
+        if self.active_addresses.issuperset(request_line):
+            return offset
 
-          out_cycles_arr_np = np.asarray(out_cycles_arr).reshape((len(out_cycles_arr), 1))
+        for addr in request_line:
+            if addr == -1:
+                continue
+            # --> While loop ensures multiple prefetches if needed
+            while not self.active_buffer_hit(addr):
+                offset = self._wait_for_prefetch(cycle, offset)
+        return offset
 
-          return out_cycles_arr_np
+    #
+    def _service_line_with_layout(self, cycle, request_line, offset):
+        """
+        Method to service the requests of one cycle with layout modeling: requests to more lines
+        of a bank than it has ports take extra cycles. It returns the new offset.
+        """
+        concurrent_line_addr = [set() for _ in range(self.num_bank)] # bank conflict modeling
+        for addr in request_line:
+            if addr == -1:
+                continue
+
+            line_addr, column_addr = self.active_buffer_hit(addr)
+            while line_addr == -1:
+                offset = self._wait_for_prefetch(cycle, offset)
+                line_addr, column_addr = self.active_buffer_hit(addr)
+
+            # Layout Modeling 1 -- data mapping to multiple bank 
+            # The 2D array is interleaved mapped to multiple banks. 
+            # e.g. (interleave mapping) addr 0 -> bank 0; addr 1 -> bank 1; addr 2 -> bank 2 ...
+            # instead of (contiguous mapping) addr 0,...,lines in a bank - 1 -> bank 0.
+            # because data access in compiled layout turns to be contiguious, which accesses the continuous addresses.
+            # In (contiguous mapping), such multi-bank mapping would result in more bank conflict slowdown.
+            bank_id = column_addr // self.bw_per_bank
+            assert bank_id < self.num_bank, f"bank id = {bank_id} for column_addr = {column_addr} needs to be smaller than total number of bank = {self.num_bank}"
+            concurrent_line_addr[bank_id].add(line_addr)
+        max_line_request_among_all_banks = max(len(lines) for lines in concurrent_line_addr)
+        return offset + math.ceil(max_line_request_among_all_banks/self.num_port) - 1
 
     #
     def _take_prefetch_requests(self, requested_words):
         """Return the next request window and advance its cursor."""
         bw = self.req_gen_bandwidth
-        matrix_size = self.fetch_matrix.size
+        matrix_size = int(math.ceil(self.fetch_order.size / bw)) * bw
 
         count = min(requested_words, matrix_size)
         if count <= 0:
             raise ValueError("Prefetch size must be positive")
 
-        row = self.next_line_prefetch_idx
         col = self.next_col_prefetch_idx
+        start = self.next_line_prefetch_idx * bw + col
 
-        start = row * bw + col
-
-        # Preserve the original column alignment of requests.
+        # Preserve the original column alignment of requests. Past the end, start over.
         num_rows = math.ceil((col + count) / bw)
-        row_indices = (
-            row + np.arange(num_rows)
-        ) % self.fetch_matrix.shape[0]
-
-        # Copy before masking to avoid corrupting fetch_matrix.
-        requests = self.fetch_matrix[row_indices].copy()
-        requests.flat[:col] = -1
-        requests.flat[col + count:] = -1
+        requests = np.full(num_rows * bw, -1, dtype=np.int64)
+        first_count = min(count, matrix_size - start)
+        requests[col:col + first_count] = self._read_fetch_order(start, start + first_count)
+        requests[col + first_count:col + count] = \
+            self._read_fetch_order(0, count - first_count)
+        requests = requests.reshape((num_rows, bw))
 
         next_position = (start + count) % matrix_size
 
@@ -435,10 +462,8 @@ class read_buffer:
         # 2. Preparing the cycles array
         #    The start_cycle variable ensures that all the requests have been made before any
         #    incoming reads came
-        cycles_arr = np.zeros((num_lines, 1))
-        for i in range(cycles_arr.shape[0]):
-            cycles_arr[i][0] = \
-                -1 * (num_lines - start_cycle - (i - self.backing_buffer.get_latency()))
+        cycles_arr = np.arange(num_lines, dtype=float).reshape((num_lines, 1))
+        cycles_arr += start_cycle - num_lines - self.backing_buffer.get_latency()
 
         # 3. Send the request and get the response cycles count
         response_cycles_arr = \
@@ -449,8 +474,8 @@ class read_buffer:
         #self.last_prefetch_cycle = int(response_cycles_arr[-1][0])
         self.last_prefetch_cycle = int(np.max(response_cycles_arr))
 
-        # Update the trace matrix
-        self.trace_matrix = np.column_stack((response_cycles_arr, prefetch_requests))
+        # Update the trace
+        self.trace.append(response_cycles_arr, prefetch_requests)
         self.trace_valid = True
 
         # Set active buffer contents
@@ -463,6 +488,7 @@ class read_buffer:
         self.prefetch_buffer_set_limits = [prefetch_buf_start_line_id, prefetch_buf_end_line_id]
 
         self.active_buf_full_flag = True
+        self.load_active_buffer()
 
         return (self.last_prefetch_cycle - cycles_arr[-1][0] - 1)   
     #
@@ -489,6 +515,7 @@ class read_buffer:
 
         self.active_buffer_set_limits = [active_start, active_end]
         self.prefetch_buffer_set_limits = [prefetch_start, prefetch_end]
+        self.load_active_buffer()
 
         # Fetch the next window from the current cursor.
         prefetch_requests = self._take_prefetch_requests(
@@ -498,11 +525,8 @@ class read_buffer:
         self.num_access += prefetch_requests.size
 
         # 3. Create the request cycles
-        cycles_arr = np.zeros((num_lines, 1))
-        for i in range(cycles_arr.shape[0]):
-            # Fixing ISSUE #14
-            # cycles_arr[i][0] = self.last_prefetch_cycle + i
-            cycles_arr[i][0] = self.last_prefetch_cycle + i + 1
+        cycles_arr = np.arange(num_lines, dtype=float).reshape((num_lines, 1))
+        cycles_arr += self.last_prefetch_cycle + 1
 
         # 4. Send the request
         response_cycles_arr = \
@@ -514,8 +538,7 @@ class read_buffer:
         #assert response_cycles_arr.shape == cycles_arr.shape, \
         #       'The request and response cycles dims do not match'
 
-        this_prefetch_trace = np.column_stack((response_cycles_arr, prefetch_requests))
-        self.trace_matrix = np.concatenate((self.trace_matrix, this_prefetch_trace), axis=0)
+        self.trace.append(response_cycles_arr, prefetch_requests)
 
         # This does not need to return anything
 
@@ -529,7 +552,27 @@ class read_buffer:
             print('No trace has been generated yet')
             return
 
-        return self.trace_matrix
+        return self.trace.matrix()
+
+    #
+    @property
+    def trace_matrix(self):
+        """
+        The trace of the DRAM requests as a matrix. This needs a lot of memory for a large layer.
+        """
+        return self.trace.matrix()
+
+    #
+    def release(self):
+        """
+        Method to free the memory that is only needed while requests are serviced.
+        """
+        self.fetch_order = array_order(np.ones((1, 1)))
+        self.line_starts = np.zeros(1, dtype=np.int64)
+        self.hashed_buffer = {}
+        self.active_places = {}
+        self.active_addresses = {-1}
+        self.hashed_buffer_valid = False
 
     #
     def get_hit_latency(self):
@@ -559,10 +602,7 @@ class read_buffer:
         Method to get start and stop cycles of the read buffer if trace_valid flag is set.
         """
         assert self.trace_valid, 'Traces not ready yet'
-        start_cycle = np.amin(self.trace_matrix[:,0])
-        end_cycle = np.amax(self.trace_matrix[:,0])
-
-        return start_cycle, end_cycle
+        return self.trace.min_cycle, self.trace.max_cycle
 
     #
     def print_trace(self, filename):
@@ -573,4 +613,4 @@ class read_buffer:
             print('No trace has been generated yet')
             return
 
-        np.savetxt(filename, self.trace_matrix, fmt='%s', delimiter=",")
+        self.trace.save(filename)

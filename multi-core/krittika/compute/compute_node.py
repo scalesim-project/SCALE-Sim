@@ -121,10 +121,26 @@ class ComputeNode:
         return self.selected_compute_node.get_demand_matrices()
 
     #
-    def get_prefetch_matrices(self):
-        if not self.matrices_valid:
-            self.calc_demand_matrices()
+    def get_demand_stream(self):
+        """The demand a few cycles at a time. The demand matrices of a large layer do not fit
+        in memory, so they are not built."""
+        assert self.params_set and self.operands_valid
+        return self.selected_compute_node.get_demand_stream()
 
+    #
+    def release_matrices(self):
+        self.selected_compute_node.release_matrices()
+        self.matrices_valid = False
+
+    #
+    def get_prefetch_orders(self):
+        """The order in which the ifmap and the filter are prefetched, without the matrices."""
+        assert self.params_set and self.operands_valid
+        return self.selected_compute_node.get_fetch_orders()
+
+    #
+    def get_prefetch_matrices(self):
+        assert self.params_set and self.operands_valid
         return self.selected_compute_node.get_fetch_matrices()
 
     #

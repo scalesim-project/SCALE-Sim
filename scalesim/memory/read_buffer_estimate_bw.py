@@ -7,6 +7,7 @@ import math
 import numpy as np
 
 from scalesim.memory.read_port import read_port
+from scalesim.memory.trace_store import trace_store
 
 
 class ReadBufferEstimateBw:
@@ -36,8 +37,9 @@ class ReadBufferEstimateBw:
         # Access counts
         self.num_access = 0
 
-        # Trace matrix
-        self.trace_matrix = np.ones((1, 1))
+        # Trace of the DRAM requests. Prefetches have different bandwidths; entries without a
+        # request, past the bandwidth of a prefetch, are 1.
+        self.trace = trace_store(pad_value=1)
 
         # Tracking variables
         self.num_items_per_set = -1
@@ -53,7 +55,8 @@ class ReadBufferEstimateBw:
 
         # Internal data structures
         self.current_set = set()
-        self.list_of_sets = []
+        self.list_of_sets = []              # the addresses of each complete set
+        self.resident_addresses = {-1}      # all the addresses that are in the buffer now
         self.num_sets_active_buffer = 1
         self.num_sets_prefetch_buffer = 1
 
@@ -98,6 +101,7 @@ class ReadBufferEstimateBw:
         self.current_set = set()
         self.current_set_id = 0
         self.list_of_sets = []
+        self.resident_addresses = {-1}
         self.read_buffer_set_start_id = 0
         self.read_buffer_set_end_id = self.num_sets_active_buffer - 1
         self.last_prefetch_start_cycle = -2
@@ -122,19 +126,29 @@ class ReadBufferEstimateBw:
 
         # The following to track requests and maintain proper state of the buffer
         for i in range(incoming_requests_arr_np.shape[0]):
-            cycle = int(incoming_cycles_arr[i][0])
-
-            requests_this_cycle = incoming_requests_arr_np[i]
-            if not self.first_request_seen:
-                if max(requests_this_cycle) > -1:
-                    self.first_request_rcvd_cycle = cycle
-                    self.first_request_seen = True
-
-            for addr in requests_this_cycle:
-                if not addr == -1:
-                    self.manage_prefetches(cycle, addr)
+            self.service_read_line(int(incoming_cycles_arr[i][0]),
+                                   incoming_requests_arr_np[i].tolist())
 
         return outcycles
+
+    #
+    def service_read_line(self, cycle, request_line):
+        """
+        Method to service the read requests of one cycle, given as a list of addresses. It returns
+        the cycle in which they are served. In estimate mode, operation is stall free.
+        """
+        if not self.first_request_seen:
+            if max(request_line) > -1:
+                self.first_request_rcvd_cycle = int(cycle)
+                self.first_request_seen = True
+
+        # Most of the time all the addresses are in the buffer
+        if not self.resident_addresses.issuperset(request_line):
+            for addr in request_line:
+                if addr not in self.resident_addresses:
+                    self.manage_prefetches(int(cycle), addr)
+
+        return cycle + self.hit_latency
 
     #
     def manage_prefetches(self, cycle, addr):
@@ -148,10 +162,11 @@ class ReadBufferEstimateBw:
 
         if addr not in self.current_set:
             self.current_set.add(addr)
+            self.resident_addresses.add(addr)
             self.elems_current_set += 1
 
             if self.elems_current_set == self.num_items_per_set:
-                self.list_of_sets += [self.current_set]
+                self.list_of_sets += [list(self.current_set)]
                 self.current_set = set()
                 self.elems_current_set = 0
                 self.current_set_id += 1
@@ -188,8 +203,8 @@ class ReadBufferEstimateBw:
                     # Solving memory leak by discarding sets that are no longer in use
                     i = self.read_buffer_set_start_id
                     for j in range(self.num_sets_prefetch_buffer):
+                        self.resident_addresses.difference_update(self.list_of_sets[i+j])
                         self.list_of_sets[i+j] = None
-
 
                     self.read_buffer_set_start_id += self.num_sets_prefetch_buffer
                     self.read_buffer_set_end_id += self.num_sets_prefetch_buffer
@@ -203,17 +218,8 @@ class ReadBufferEstimateBw:
         """
         assert self.params_set_flag, 'Parameters are not set yet'
 
-        start_set_idx = self.read_buffer_set_start_id
-        end_set_idx = min(self.current_set_id, self.read_buffer_set_end_id + 1)
-
-        if start_set_idx == end_set_idx:
-            return False
-
-        for idx in range(start_set_idx, end_set_idx):
-            if addr in self.list_of_sets[idx]:
-                return True
-
-        return False
+        # The addresses of the set that is being filled are not part of the buffer yet
+        return addr in self.resident_addresses and addr not in self.current_set
 
     #
     def complete_all_prefetches(self):
@@ -225,7 +231,7 @@ class ReadBufferEstimateBw:
 
         current_set_elems = list(self.current_set)
         if len(current_set_elems) > 0:
-            self.list_of_sets += [self.current_set]
+            self.list_of_sets += [current_set_elems]
         else:
             self.current_set_id -= 1    # If there are no elems in this set, dont consider it
 
@@ -270,8 +276,7 @@ class ReadBufferEstimateBw:
 
         all_addresses = []
         for idx in range(start_set_idx, end_set_idx + 1):
-            this_set = self.list_of_sets[idx]
-            all_addresses += list(this_set)
+            all_addresses += self.list_of_sets[idx]
 
         self.num_access += len(all_addresses)
 
@@ -281,39 +286,21 @@ class ReadBufferEstimateBw:
         delta = max_prefetch_capacity - len(all_addresses)
 
         if delta > 0:
-            for _ in range(delta):
-                all_addresses += [-1]
+            all_addresses += [-1] * delta
 
         prefetch_requests = np.asarray(all_addresses).reshape((cycles_needed,
                                                                self.prefetch_bandwidth))
 
-        cycles_arr = np.zeros((cycles_needed,1))
-        for i in range(cycles_arr.shape[0]):
-            cycles_arr[i][0] = self.last_prefetch_start_cycle + i
+        cycles_arr = np.arange(cycles_needed, dtype=float).reshape((cycles_needed, 1))
+        cycles_arr += self.last_prefetch_start_cycle
 
         response_cycles_arr = \
             self.backing_buffer.service_reads(incoming_cycles_arr=cycles_arr,
                                               incoming_requests_arr_np=prefetch_requests)
 
-        # Create / add elements to the trace matrix
-        this_prefetch_traces = np.concatenate((response_cycles_arr, prefetch_requests), axis=1)
-
-        if not self.trace_valid:
-            self.trace_matrix = this_prefetch_traces
-            self.trace_valid = True
-
-        else:
-            del_cols = self.trace_matrix.shape[1] - this_prefetch_traces.shape[1]
-            if del_cols > 0:
-                empty_cols = np.ones((this_prefetch_traces.shape[0], del_cols))
-                this_prefetch_traces = np.concatenate((this_prefetch_traces, empty_cols), axis=1)
-
-            elif del_cols < 0:
-                del_cols = int(-1 * del_cols)
-                empty_cols = np.ones((self.trace_matrix.shape[0], del_cols))
-                self.trace_matrix = np.concatenate((self.trace_matrix, empty_cols), axis=1)
-
-            self.trace_matrix = np.concatenate((self.trace_matrix, this_prefetch_traces), axis=0)
+        # Add the requests to the trace
+        self.trace.append(response_cycles_arr, prefetch_requests)
+        self.trace_valid = True
 
     #
     def get_latency(self):
@@ -333,7 +320,24 @@ class ReadBufferEstimateBw:
             print('No trace has been generated yet')
             return
 
-        return self.trace_matrix
+        return self.trace.matrix()
+
+    #
+    @property
+    def trace_matrix(self):
+        """
+        The trace of the DRAM requests as a matrix. This needs a lot of memory for a large layer.
+        """
+        return self.trace.matrix()
+
+    #
+    def release(self):
+        """
+        Method to free the memory that is only needed while requests are serviced.
+        """
+        self.current_set = set()
+        self.list_of_sets = []
+        self.resident_addresses = {-1}
 
     #
     def get_hit_latency(self):
@@ -356,10 +360,7 @@ class ReadBufferEstimateBw:
         Method to get start and stop cycles of the read estimate buffer if trace_valid flag is set.
         """
         assert self.trace_valid, 'Traces not ready yet'
-        start_cycle = self.trace_matrix[0][0]
-        end_cycle = self.trace_matrix[-1][0]
-
-        return start_cycle, end_cycle
+        return self.trace.first_cycle, self.trace.last_cycle
 
     #
     def print_trace(self, filename):
@@ -370,4 +371,4 @@ class ReadBufferEstimateBw:
             print('No trace has been generated yet')
             return
 
-        np.savetxt(filename, self.trace_matrix, fmt='%s', delimiter=",")
+        self.trace.save(filename)

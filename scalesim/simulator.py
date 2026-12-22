@@ -4,6 +4,7 @@ This file contains the 'simulator' class that simulates the entire model using t
 """
 
 import os
+import tempfile
 
 from scalesim.scale_config import scale_config as cfg
 from scalesim.topology_utils import topologies as topo
@@ -101,6 +102,17 @@ class simulator:
                 layer_id = single_layer_obj.get_layer_id()
                 print('\nRunning Layer ' + str(layer_id))
 
+            # The traces go to their files while the layer runs. The Accelergy analysis reads them
+            # from there. If they are not to be saved, it gets them in a temporary directory.
+            temp_trace_dir = None
+            if self.save_trace:
+                single_layer_obj.set_trace_output(self.top_path)
+            elif self.conf.accelergy_params_set:
+                temp_trace_dir = tempfile.TemporaryDirectory(prefix='traces_', dir=self.top_path)
+                single_layer_obj.set_trace_output(temp_trace_dir.name)
+            else:
+                single_layer_obj.set_trace_output(None)
+
             single_layer_obj.run()
 
             # Generate REPEAT_CYCLE.csv for Accelergy energy estimation. The analysis walks
@@ -161,6 +173,11 @@ class simulator:
                 single_layer_obj.save_traces(self.top_path)
                 if self.verbose:
                     print('Done!')
+            elif temp_trace_dir is not None:
+                temp_trace_dir.cleanup()
+
+            # Only the report data of this layer is needed from here on
+            single_layer_obj.release_matrices()
 
         self.all_layer_run_done = True
 

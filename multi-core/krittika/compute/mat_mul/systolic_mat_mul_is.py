@@ -115,6 +115,16 @@ class SystolicMatMulIS:
         return inp_mat1_demand_mat, inp_mat2_demand_mat, out_vec_demand_mat
 
     #
+    def get_demand_stream(self):
+        # The demand a few cycles at a time, without building the demand matrices
+        assert self.operands_valid, 'Set the operands first'
+        return self.compute_unit.get_demand_stream()
+
+    #
+    def release_matrices(self):
+        self.compute_unit.release_matrices()
+
+    #
     def get_mat1_operand_fetch_matrix(self):
         assert self.operands_valid, 'Set the operands first'
         return self.compute_unit.get_ifmap_prefetch_mat()
@@ -123,6 +133,11 @@ class SystolicMatMulIS:
     def get_mat2_operand_fetch_matrix(self):
         assert self.operands_valid, 'Set the operands first'
         return self.compute_unit.get_filter_prefetch_mat()
+
+    #
+    def get_fetch_orders(self):
+        assert self.operands_valid, 'Set the operands first'
+        return self.compute_unit.get_prefetch_orders()
 
     #
     def get_fetch_matrices(self):

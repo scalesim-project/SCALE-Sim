@@ -3,19 +3,49 @@ This file contains the 'double_buffered_scratchpad' class that handles memory mo
 double buffered SRAMs.
 """
 
-import time
 import os
 import numpy as np
 from tqdm import tqdm
 
 from scalesim.scale_config import scale_config as cfg
 from scalesim.topology_utils import topologies as topo
+from scalesim.compute.demand_stream import demand_stream
 from scalesim.memory.read_buffer import read_buffer as rdbuf
 from scalesim.memory.read_buffer_estimate_bw import ReadBufferEstimateBw as rdbuf_est
 from scalesim.memory.read_port import read_port as rdport
+from scalesim.memory.trace_store import trace_store
 from scalesim.memory.write_buffer import write_buffer as wrbuf
 from scalesim.memory.write_buffer_estimate_bw import WriteBufferEstimateBw as wrbuf_est
 from scalesim.memory.write_port import write_port as wrport
+
+class sram_trace:
+    """
+    The trace of the requests to one SRAM. On top of the rows, it tracks the cycles of the first
+    and of the last row that has a request.
+    """
+    #
+    def __init__(self):
+        """
+        __init__ method.
+        """
+        self.store = trace_store(as_int=True)
+        self.start_cycle = 0
+        self.stop_cycle = 0
+        self._started = False
+
+    #
+    def append(self, cycles, demand_rows):
+        """
+        Method to add the rows of consecutive cycles to the trace.
+        """
+        self.store.append(cycles, demand_rows)
+        active_rows = np.flatnonzero(np.any(demand_rows != -1, axis=1))
+        if active_rows.size > 0:
+            if not self._started:
+                self.start_cycle = cycles[active_rows[0]]
+                self._started = True
+            self.stop_cycle = cycles[active_rows[-1]]
+
 
 class double_buffered_scratchpad:
     """
@@ -41,9 +71,10 @@ class double_buffered_scratchpad:
 
         self.verbose = True
 
-        self.ifmap_trace_matrix = np.zeros((1,1), dtype=int)
-        self.filter_trace_matrix = np.zeros((1,1), dtype=int)
-        self.ofmap_trace_matrix = np.zeros((1,1), dtype=int)
+        # Traces of the SRAM requests. The buffers have the traces of the DRAM requests.
+        self.ifmap_sram_trace = sram_trace()
+        self.filter_sram_trace = sram_trace()
+        self.ofmap_sram_trace = sram_trace()
 
         # Metrics to gather for generating run reports
         self.total_cycles = 0
@@ -192,6 +223,15 @@ class double_buffered_scratchpad:
         self.filter_buf.set_fetch_matrix(filter_prefetch_mat)
 
     #
+    def set_read_buf_prefetch_orders(self, ifmap_order, filter_order):
+        """
+        Method to do the same without prefetch matrices: only the order of the addresses is given
+        (see 'prefetch_order' in demand_stream.py).
+        """
+        self.ifmap_buf.set_fetch_order(ifmap_order)
+        self.filter_buf.set_fetch_order(filter_order)
+
+    #
     def reset_buffer_states(self):
         """
         Method to reset ifmap, filter and ofmap SRAMs.
@@ -200,6 +240,50 @@ class double_buffered_scratchpad:
         self.ifmap_buf.reset()
         self.filter_buf.reset()
         self.ofmap_buf.reset()
+
+    #
+    def get_trace_stores(self):
+        """
+        Method to get the stores of the six traces, by the name of the trace file.
+        """
+        return {
+            'IFMAP_SRAM_TRACE.csv': self.ifmap_sram_trace.store,
+            'IFMAP_DRAM_TRACE.csv': self.ifmap_buf.trace,
+            'FILTER_SRAM_TRACE.csv': self.filter_sram_trace.store,
+            'FILTER_DRAM_TRACE.csv': self.filter_buf.trace,
+            'OFMAP_SRAM_TRACE.csv': self.ofmap_sram_trace.store,
+            'OFMAP_DRAM_TRACE.csv': self.ofmap_buf.trace
+        }
+
+    #
+    def set_trace_dir(self, dir_name):
+        """
+        Method to write the traces to files in this directory while the requests are serviced,
+        instead of keeping them in memory. To be called after set_params() and before the first
+        request.
+        """
+        os.makedirs(dir_name, exist_ok=True)
+        for filename, store in self.get_trace_stores().items():
+            store.set_file(os.path.join(dir_name, filename))
+
+    #
+    def discard_traces(self):
+        """
+        Method to not store the traces at all. To be called after set_params() and before the
+        first request.
+        """
+        for store in self.get_trace_stores().values():
+            store.set_discard()
+
+    #
+    def release_buffers(self):
+        """
+        Method to free the memory that is only needed while requests are serviced. The reports and
+        the traces stay available.
+        """
+        self.ifmap_buf.release()
+        self.filter_buf.release()
+        self.ofmap_buf.release()
 
     # The following are just shell methods for users to control each mem individually
     def service_ifmap_reads(self,
@@ -254,9 +338,19 @@ class double_buffered_scratchpad:
         Method to run the memory simulation of ifmap, filter and ofmap SRAMs together and generate
         the traces.
         """
-        assert self.params_valid_flag, 'Memories not initialized yet'
+        self.service_demand_stream(demand_stream.from_matrices(ifmap_demand_mat,
+                                                               filter_demand_mat,
+                                                               ofmap_demand_mat))
 
-        ofmap_lines = ofmap_demand_mat.shape[0]
+    #
+    def service_demand_stream(self, demand):
+        """
+        Method to run the memory simulation of ifmap, filter and ofmap SRAMs together and generate
+        the traces. The demand is a 'demand_stream': it is generated in windows of consecutive
+        cycles, and the traces of a window are handed over to the trace stores when the window has
+        been serviced. Thus neither the demand nor the traces of a whole layer are ever in memory.
+        """
+        assert self.params_valid_flag, 'Memories not initialized yet'
 
         self.total_cycles = 0
         self.stall_cycles = 0
@@ -264,42 +358,50 @@ class double_buffered_scratchpad:
         ifmap_hit_latency = self.ifmap_buf.get_hit_latency()
         filter_hit_latency = self.filter_buf.get_hit_latency()
 
-        ifmap_serviced_cycles = []
-        filter_serviced_cycles = []
-        ofmap_serviced_cycles = []
-
         if self.estimate_bandwidth_mode:
             # Smallest OFMAP DRAM bandwidth at which this layer's writes do not stall
-            self.ofmap_buf.estimate_bandwidth(ofmap_demand_mat)
+            self.ofmap_buf.estimate_bandwidth_of_writes(demand.ofmap_writes_per_cycle())
 
-        pbar_disable = not self.verbose
-        for i in tqdm(range(ofmap_lines), disable=pbar_disable):
+        line_id = 0
+        last_ofmap_cycle = 0
+        max_ofmap_cycle = 0
 
-            cycle_arr = np.zeros((1,1)) + i + self.stall_cycles
+        pbar = tqdm(total=demand.num_rows, disable=not self.verbose)
+        for ifmap_demand, filter_demand, ofmap_demand in demand.windows():
+            ifmap_serviced_cycles = []
+            filter_serviced_cycles = []
+            ofmap_serviced_cycles = []
 
-            ifmap_demand_line = ifmap_demand_mat[i, :].reshape((1,ifmap_demand_mat.shape[1]))
-            ifmap_cycle_out = \
-                self.ifmap_buf.service_reads(incoming_requests_arr_np=ifmap_demand_line,
-                                             incoming_cycles_arr=cycle_arr)
-            ifmap_serviced_cycles += [ifmap_cycle_out[0]]
-            ifmap_stalls = ifmap_cycle_out[0] - cycle_arr[0] - ifmap_hit_latency
+            for i in range(ofmap_demand.shape[0]):
+                cycle = float(line_id + self.stall_cycles)
+                line_id += 1
 
-            filter_demand_line = filter_demand_mat[i, :].reshape((1, filter_demand_mat.shape[1]))
-            filter_cycle_out = \
-                self.filter_buf.service_reads(incoming_requests_arr_np=filter_demand_line,
-                                              incoming_cycles_arr=cycle_arr)
-            filter_serviced_cycles += [filter_cycle_out[0]]
-            filter_stalls = filter_cycle_out[0] - cycle_arr[0] - filter_hit_latency
+                ifmap_cycle_out = self.ifmap_buf.service_read_line(cycle, ifmap_demand[i].tolist())
+                ifmap_serviced_cycles.append(ifmap_cycle_out)
+                ifmap_stalls = ifmap_cycle_out - cycle - ifmap_hit_latency
 
-            ofmap_demand_line = ofmap_demand_mat[i, :].reshape((1, ofmap_demand_mat.shape[1]))
-            ofmap_cycle_out = \
-                self.ofmap_buf.service_writes(incoming_requests_arr_np=ofmap_demand_line,
-                                              incoming_cycles_arr_np=cycle_arr)
-            ofmap_serviced_cycles += [ofmap_cycle_out[0]]
-            ofmap_stalls = ofmap_cycle_out[0] - cycle_arr[0]
+                filter_cycle_out = \
+                    self.filter_buf.service_read_line(cycle, filter_demand[i].tolist())
+                filter_serviced_cycles.append(filter_cycle_out)
+                filter_stalls = filter_cycle_out - cycle - filter_hit_latency
 
-            self.stall_cycles += int(max(ifmap_stalls[0], filter_stalls[0], ofmap_stalls[0]))
-            #self.stall_cycles += ifmap_stalls[0] + filter_stalls[0] + ofmap_stalls[0]
+                ofmap_line = ofmap_demand[i]
+                ofmap_cycle_out = \
+                    self.ofmap_buf.service_write_line(cycle, ofmap_line[ofmap_line != -1].tolist())
+                ofmap_serviced_cycles.append(ofmap_cycle_out)
+                ofmap_stalls = ofmap_cycle_out - cycle
+
+                self.stall_cycles += int(max(ifmap_stalls, filter_stalls, ofmap_stalls))
+
+            # Hand over the traces of this window
+            self.ifmap_sram_trace.append(ifmap_serviced_cycles, ifmap_demand)
+            self.filter_sram_trace.append(filter_serviced_cycles, filter_demand)
+            self.ofmap_sram_trace.append(ofmap_serviced_cycles, ofmap_demand)
+
+            last_ofmap_cycle = ofmap_serviced_cycles[-1]
+            max_ofmap_cycle = max(max_ofmap_cycle, max(ofmap_serviced_cycles))
+            pbar.update(len(ofmap_serviced_cycles))
+        pbar.close()
 
         if self.estimate_bandwidth_mode:
             # IDE shows warning as complete_all_prefetches is not implemented in read_buffer class
@@ -307,185 +409,16 @@ class double_buffered_scratchpad:
             self.ifmap_buf.complete_all_prefetches()
             self.filter_buf.complete_all_prefetches()
 
-        self.ofmap_buf.empty_all_buffers(ofmap_serviced_cycles[-1])
+        self.ofmap_buf.empty_all_buffers(last_ofmap_cycle)
 
-        # Prepare the traces
-        ifmap_services_cycles_np = \
-            np.asarray(ifmap_serviced_cycles).reshape((len(ifmap_serviced_cycles), 1))
-        self.ifmap_trace_matrix = np.concatenate((ifmap_services_cycles_np, ifmap_demand_mat),
-                                                 axis=1)
+        # The traces are complete
+        for store in self.get_trace_stores().values():
+            store.finish()
 
-        filter_services_cycles_np = \
-            np.asarray(filter_serviced_cycles).reshape((len(filter_serviced_cycles), 1))
-        self.filter_trace_matrix = np.concatenate((filter_services_cycles_np, filter_demand_mat),
-                                                  axis=1)
-
-        ofmap_services_cycles_np = \
-            np.asarray(ofmap_serviced_cycles).reshape((len(ofmap_serviced_cycles), 1))
-        self.ofmap_trace_matrix = np.concatenate((ofmap_services_cycles_np, ofmap_demand_mat),
-                                                 axis=1)
         # Cycles are numbered from 0: when the last OFMAP is written in cycle N - 1, the layer
         # has taken N cycles.
-        self.total_cycles = int(np.max(ofmap_serviced_cycles)) + 1
+        self.total_cycles = int(max_ofmap_cycle) + 1
 
-        # END of serving demands from memory
-        self.traces_valid = True
-
-    # This is the trace computation logic of this memory system
-    # Anand: This is too complex, perform the serve cycle by cycle for the requests
-    def service_memory_requests_old(self, ifmap_demand_mat, filter_demand_mat, ofmap_demand_mat):
-        """
-        This is the trace computation logic of this memory system.
-        """
-        # TODO: assert sanity check
-        assert self.params_valid_flag, 'Memories not initialized yet'
-
-        # Logic:
-        # Stalls can occur in both read and write portions and interfere with each other
-        # We mitigate interference by picking a window in which there are no write stall,
-        # ie, there is sufficient free space in the write buffer
-
-        # The three demand mats have the same shape though
-        ofmap_lines_remaining = ofmap_demand_mat.shape[0]
-        start_line_idx = 0
-        end_line_idx = 0
-
-        first = True
-        cycle_offset = 0
-        self.total_cycles = 0
-        self.stall_cycles = 0
-
-        # Status bar
-        pbar_disable = not self.verbose #or True
-        pbar = tqdm(total=ofmap_lines_remaining, disable=pbar_disable)
-
-        avg_read_time_series = []
-
-        while ofmap_lines_remaining > 0:
-            loop_start_time = time.time()
-            ofmap_free_space = self.ofmap_buf.get_free_space()
-
-            # Find the number of lines till the ofmap_free_space is filled up
-            count = 0
-            while not count > ofmap_free_space:
-                this_line = ofmap_demand_mat[end_line_idx]
-                for elem in this_line:
-                    if not elem == -1:
-                        count += 1
-
-                if not count > ofmap_free_space:
-                    end_line_idx += 1
-                    # Limit check
-                    if not end_line_idx < ofmap_demand_mat.shape[0]:
-                        end_line_idx = ofmap_demand_mat.shape[0] - 1
-                        count = ofmap_free_space + 1
-                else:   # Send request with minimal data ie one line of the requests
-                    end_line_idx += 1
-            # END of line counting
-
-            num_lines = end_line_idx - start_line_idx + 1
-            this_req_cycles_arr = [int(x + cycle_offset) for x in range(num_lines)]
-            this_req_cycles_arr_np = np.asarray(this_req_cycles_arr).reshape((num_lines,1))
-
-            this_req_ifmap_demands = ifmap_demand_mat[start_line_idx:(end_line_idx + 1), :]
-            this_req_filter_demands = filter_demand_mat[start_line_idx:(end_line_idx + 1), :]
-            this_req_ofmap_demands = ofmap_demand_mat[start_line_idx:(end_line_idx + 1), :]
-
-            no_stall_cycles = num_lines     # Since the cycles are consecutive at this point
-
-            time_start = time.time()
-            ifmap_cycles_out = \
-                self.ifmap_buf.service_reads(incoming_requests_arr_np=this_req_ifmap_demands,
-                                             incoming_cycles_arr=this_req_cycles_arr_np)
-            time_end = time.time()
-            delta = time_end - time_start
-            avg_read_time_series.append(delta)
-
-            # Take care of the incurred stalls when launching demands for filter_reads
-            # Note: Stalls incurred on reading line i in ifmap reflect the request cycles for line
-            #       i+1 in filter
-            ifmap_hit_latency = self.ifmap_buf.get_hit_latency()
-            # Vec - vec - scalar
-            ifmap_stalls = ifmap_cycles_out - this_req_cycles_arr_np - ifmap_hit_latency
-            # Shift by one row
-            ifmap_stalls = np.concatenate((np.zeros((1,1)), ifmap_stalls[0:-1]), axis=0)
-            this_req_cycles_arr_np = this_req_cycles_arr_np + ifmap_stalls
-
-            time_start = time.time()
-            filter_cycles_out = \
-                self.filter_buf.service_reads(incoming_requests_arr_np=this_req_filter_demands,
-                                              incoming_cycles_arr=this_req_cycles_arr_np)
-            time_end = time.time()
-            delta = time_end - time_start
-            avg_read_time_series.append(delta)
-
-            # Take care of stalls again --> The entire array stops when there is a stall
-            filter_hit_latency = self.filter_buf.get_hit_latency()
-            # Vec - vec - scalar
-            filter_stalls = filter_cycles_out - this_req_cycles_arr_np - filter_hit_latency
-            # Shift by one row
-            filter_stalls = np.concatenate((np.zeros((1, 1)), filter_stalls[0:-1]), axis=0)
-            this_req_cycles_arr_np = this_req_cycles_arr_np + filter_stalls
-
-            ofmap_cycles_out = \
-                self.ofmap_buf.service_writes(incoming_requests_arr_np=this_req_ofmap_demands,
-                                              incoming_cycles_arr_np=this_req_cycles_arr_np)
-
-            # Make the trace matrices
-            this_req_ifmap_trace_matrix = \
-                np.concatenate((ifmap_cycles_out, this_req_ifmap_demands), axis=1)
-            this_req_filter_trace_matrix = \
-                np.concatenate((filter_cycles_out, this_req_filter_demands), axis=1)
-            this_req_ofmap_trace_matrix = \
-                np.concatenate((ofmap_cycles_out, this_req_ofmap_demands), axis=1)
-
-            actual_cycles = ofmap_cycles_out[-1][0] - this_req_cycles_arr_np[0][0] + 1
-            num_stalls = actual_cycles - no_stall_cycles
-
-            self.stall_cycles += num_stalls
-            self.total_cycles = ofmap_cycles_out[-1][0] + 1         # OFMAP is served the last
-
-            if first:
-                first = False
-                self.ifmap_trace_matrix = this_req_ifmap_trace_matrix
-                self.filter_trace_matrix = this_req_filter_trace_matrix
-                self.ofmap_trace_matrix = this_req_ofmap_trace_matrix
-            else:
-                self.ifmap_trace_matrix = \
-                    np.concatenate((self.ifmap_trace_matrix, this_req_ifmap_trace_matrix), axis=0)
-                self.filter_trace_matrix = \
-                    np.concatenate((self.filter_trace_matrix, this_req_filter_trace_matrix), axis=0)
-                self.ofmap_trace_matrix = \
-                    np.concatenate((self.ofmap_trace_matrix, this_req_ofmap_trace_matrix), axis=0)
-
-            # Update the local variable for another iteration of the while loop
-            cycle_offset = ofmap_cycles_out[-1][0] + 1
-            start_line_idx = end_line_idx + 1
-
-            pbar.update(num_lines)
-            # Cutoff at 0
-            ofmap_lines_remaining = max(ofmap_demand_mat.shape[0] - (end_line_idx + 1), 0)
-            # print("DEBUG: " + str(end_line_idx))
-
-            if end_line_idx > ofmap_demand_mat.shape[0]:
-                print('Trap')
-
-            # if int(ofmap_lines_remaining % 1000) == 0:
-            #     print("DEBUG: " + str(ofmap_lines_remaining))
-
-            # loop_end_time = time.time()
-            # loop_time = loop_end_time - loop_start_time
-            # print('DEBUG: Time taken in one iteration: ' + str(loop_time))
-
-        # At this stage there might still be some data in the active buffer of the OFMAP scratchpad
-        # The following drains it and generates the OFMAP
-        drain_start_cycle = self.ofmap_trace_matrix[-1][0] + 1
-        self.ofmap_buf.empty_all_buffers(drain_start_cycle)
-
-        #avg_read_time = sum(avg_read_time_series) / len(avg_read_time_series)
-        #print('DEBUG: Avg time to service reads= ' + str(avg_read_time))
-
-        pbar.close()
         # END of serving demands from memory
         self.traces_valid = True
 
@@ -513,28 +446,8 @@ class double_buffered_scratchpad:
         """
         assert self.traces_valid, 'Traces not generated yet'
 
-        done = False
-        for ridx in range(self.ifmap_trace_matrix.shape[0]):
-            if done:
-                break
-            row = self.ifmap_trace_matrix[ridx,1:]
-            for addr in row:
-                if not addr == -1:
-                    self.ifmap_sram_start_cycle = self.ifmap_trace_matrix[ridx][0]
-                    done = True
-                    break
-
-        done = False
-        for ridx in range(self.ifmap_trace_matrix.shape[0]):
-            if done:
-                break
-            ridx = -1 * (ridx + 1)
-            row = self.ifmap_trace_matrix[ridx,1:]
-            for addr in row:
-                if not addr == -1:
-                    self.ifmap_sram_stop_cycle  = self.ifmap_trace_matrix[ridx][0]
-                    done = True
-                    break
+        self.ifmap_sram_start_cycle = self.ifmap_sram_trace.start_cycle
+        self.ifmap_sram_stop_cycle = self.ifmap_sram_trace.stop_cycle
 
         return self.ifmap_sram_start_cycle, self.ifmap_sram_stop_cycle
 
@@ -546,30 +459,8 @@ class double_buffered_scratchpad:
         """
         assert self.traces_valid, 'Traces not generated yet'
 
-        done = False
-        for ridx in range(self.filter_trace_matrix.shape[0]):
-
-            if done:
-                break
-            row = self.filter_trace_matrix[ridx, 1:]
-            for addr in row:
-                if not addr == -1:
-                    self.filter_sram_start_cycle = self.filter_trace_matrix[ridx][0]
-                    done = True
-                    break
-
-        done = False
-        for ridx in range(self.filter_trace_matrix.shape[0]):
-            if done:
-                break
-            ridx = -1 * (ridx + 1)
-
-            row = self.filter_trace_matrix[ridx, 1:]
-            for addr in row:
-                if not addr == -1:
-                    self.filter_sram_stop_cycle = self.filter_trace_matrix[ridx][0]
-                    done = True
-                    break
+        self.filter_sram_start_cycle = self.filter_sram_trace.start_cycle
+        self.filter_sram_stop_cycle = self.filter_sram_trace.stop_cycle
 
         return self.filter_sram_start_cycle, self.filter_sram_stop_cycle
 
@@ -581,28 +472,8 @@ class double_buffered_scratchpad:
         """
         assert self.traces_valid, 'Traces not generated yet'
 
-        done = False
-        for ridx in range(self.ofmap_trace_matrix.shape[0]):
-            if done:
-                break
-            row = self.ofmap_trace_matrix[ridx, 1:]
-            for addr in row:
-                if not addr == -1:
-                    self.ofmap_sram_start_cycle = self.ofmap_trace_matrix[ridx][0]
-                    done = True
-                    break
-
-        done = False
-        for ridx in range(self.ofmap_trace_matrix.shape[0]):
-            if done:
-                break
-            ridx = -1 * (ridx + 1)
-            row = self.ofmap_trace_matrix[ridx, 1:]
-            for addr in row:
-                if not addr == -1:
-                    self.ofmap_sram_stop_cycle = self.ofmap_trace_matrix[ridx][0]
-                    done = True
-                    break
+        self.ofmap_sram_start_cycle = self.ofmap_sram_trace.start_cycle
+        self.ofmap_sram_stop_cycle = self.ofmap_sram_trace.stop_cycle
 
         return self.ofmap_sram_start_cycle, self.ofmap_sram_stop_cycle
 
@@ -655,7 +526,7 @@ class double_buffered_scratchpad:
         array and the cycles (first column) at which the requests are made.
         """
         assert self.traces_valid, 'Traces not generated yet'
-        return self.ifmap_trace_matrix
+        return self.ifmap_sram_trace.store.matrix()
 
     #
     def get_filter_sram_trace_matrix(self):
@@ -664,7 +535,7 @@ class double_buffered_scratchpad:
         array and the cycles (first column) at which the requests are made.
         """
         assert self.traces_valid, 'Traces not generated yet'
-        return self.filter_trace_matrix
+        return self.filter_sram_trace.store.matrix()
 
     #
     def get_ofmap_sram_trace_matrix(self):
@@ -673,7 +544,7 @@ class double_buffered_scratchpad:
         array and the cycles (first column) at which the requests are made.
         """
         assert self.traces_valid, 'Traces not generated yet'
-        return self.ofmap_trace_matrix
+        return self.ofmap_sram_trace.store.matrix()
 
     #
     def get_sram_trace_matrices(self):
@@ -681,7 +552,8 @@ class double_buffered_scratchpad:
         Method to get the ifmap, filter and ofmap SRAM trace matrices.
         """
         assert self.traces_valid, 'Traces not generated yet'
-        return self.ifmap_trace_matrix, self.filter_trace_matrix, self.ofmap_trace_matrix
+        return self.get_ifmap_sram_trace_matrix(), self.get_filter_sram_trace_matrix(), \
+               self.get_ofmap_sram_trace_matrix()
 
     #
     def get_ifmap_dram_trace_matrix(self):
@@ -725,7 +597,7 @@ class double_buffered_scratchpad:
         """
         assert self.traces_valid, 'Traces not generated yet'
         os.makedirs(os.path.dirname(filename), exist_ok=True)
-        np.savetxt(filename, self.ifmap_trace_matrix, fmt='%i', delimiter=",")
+        self.ifmap_sram_trace.store.save(filename)
 
     #
     def print_filter_sram_trace(self, filename):
@@ -733,7 +605,7 @@ class double_buffered_scratchpad:
         Method to write the filter SRAM trace matrix to a file if trace_valid flag is set.
         """
         assert self.traces_valid, 'Traces not generated yet'
-        np.savetxt(filename, self.filter_trace_matrix, fmt='%i', delimiter=",")
+        self.filter_sram_trace.store.save(filename)
 
     #
     def print_ofmap_sram_trace(self, filename):
@@ -741,7 +613,7 @@ class double_buffered_scratchpad:
         Method to write the Ofmap SRAM trace matrix to a file if trace_valid flag is set.
         """
         assert self.traces_valid, 'Traces not generated yet'
-        np.savetxt(filename, self.ofmap_trace_matrix, fmt='%i', delimiter=",")
+        self.ofmap_sram_trace.store.save(filename)
 
     #
     def print_ifmap_dram_trace(self, filename):
