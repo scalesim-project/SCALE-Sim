@@ -8,11 +8,13 @@ has to exist as a whole:
 
 - 'address_matrix' is an operand matrix that computes its addresses when they are read.
 - 'demand_fold' describes the demand of one operand in one fold and builds any window of its rows.
+- 'fold_list' is a list of folds that takes little memory.
 - 'demand_stream' puts the folds of the three operands together and hands out windows of cycles.
 - 'prefetch_order' is the list of the addresses of an operand in the order in which they are
   prefetched, and computes any part of it.
 """
 
+from array import array
 from bisect import bisect_right
 from collections import OrderedDict
 from itertools import chain
@@ -47,6 +49,24 @@ class address_matrix:
         """
         dims = (len(self._rows), len(self._cols))
         return dims[::-1] if self._transposed else dims
+
+    #
+    def to_numbers(self):
+        """
+        Method to get the function that computes the addresses, and all the rest of the matrix as a
+        few numbers. address_matrix.from_numbers() makes the same matrix of them.
+        """
+        rows, cols = self._rows, self._cols
+        assert rows.step == 1 and cols.step == 1, 'Only consecutive rows and columns are supported'
+        return self._address_of, (rows.start, rows.stop, cols.start, cols.stop, self._transposed)
+
+    #
+    @classmethod
+    def from_numbers(cls, address_of, numbers):
+        """
+        Method to make a matrix of the results of to_numbers().
+        """
+        return cls(address_of, range(*numbers[0:2]), range(*numbers[2:4]), bool(numbers[4]))
 
     #
     def transpose(self, *_):
@@ -109,6 +129,7 @@ class demand_fold:
         self.block = block
         self.width = width
         self.prefix = prefix
+        self.suffix = suffix
         self.skew = skew
         self.flip = flip
         self.num_rows = prefix + block.shape[0] + suffix + (width - 1 if skew else 0)
@@ -144,7 +165,64 @@ class demand_fold:
         return np.ascontiguousarray(_skew(self._straight_rows(start - lead, stop), lead))
 
 
-def _window_rows(width, window_elems=None):
+class fold_list:
+    """
+    The folds of one operand, in the order in which they run. A layer can have many thousands of
+    folds, so each one is kept as a few numbers, and made again whenever it is used.
+    """
+    _NUMBERS_PER_FOLD = 10
+
+    #
+    def __init__(self):
+        """
+        __init__ method.
+        """
+        self._address_of = None
+        self._numbers = array('q')
+        self._stored_folds = {}     # Folds with a numpy array have to be kept as they are
+
+    #
+    def append(self, fold):
+        """
+        Method to add a fold.
+        """
+        address_of, block = None, None
+        if isinstance(fold.block, address_matrix):
+            address_of, block = fold.block.to_numbers()
+            if self._address_of is None:
+                self._address_of = address_of
+        if block is None or address_of is not self._address_of:
+            self._stored_folds[len(self)] = fold
+            self._numbers.extend([0] * self._NUMBERS_PER_FOLD)
+            return
+
+        self._numbers.extend(block)
+        self._numbers.extend((fold.width, fold.prefix, fold.suffix, fold.skew, fold.flip))
+
+    #
+    def __len__(self):
+        """
+        Number of folds.
+        """
+        return len(self._numbers) // self._NUMBERS_PER_FOLD
+
+    #
+    def __getitem__(self, index):
+        """
+        Method to get one fold.
+        """
+        if not 0 <= index < len(self):
+            raise IndexError('There is no such fold')
+        if index in self._stored_folds:
+            return self._stored_folds[index]
+        first = index * self._NUMBERS_PER_FOLD
+        numbers = self._numbers[first:first + self._NUMBERS_PER_FOLD]
+        width, prefix, suffix, skew, flip = numbers[5:]
+        return demand_fold(address_matrix.from_numbers(self._address_of, numbers[:5]), width,
+                           prefix=prefix, suffix=suffix, skew=bool(skew), flip=bool(flip))
+
+
+def window_rows(width, window_elems=None):
     """
     Number of rows of the given width that fit in a window.
     """
@@ -195,7 +273,7 @@ class demand_stream:
         """
         for folds in zip(self.ifmap_folds, self.filter_folds, self.ofmap_folds):
             num_rows = folds[0].num_rows
-            step = _window_rows(max(fold.width for fold in folds))
+            step = window_rows(max(fold.width for fold in folds))
             for start in range(0, num_rows, step):
                 stop = min(start + step, num_rows)
                 yield tuple(fold.rows(start, stop) for fold in folds)
@@ -208,26 +286,23 @@ class demand_stream:
         known = {}      # Most folds of a layer have the same numbers: store them once
         counts = []
         for fold in self.ofmap_folds:
-            step = _window_rows(fold.width)
+            step = window_rows(fold.width)
             parts = [np.count_nonzero(fold.rows(start, min(start + step, fold.num_rows)) != -1,
-                                      axis=1).astype(np.int32)
+                                      axis=1).astype(np.int32).tobytes()
                      for start in range(0, fold.num_rows, step)]
-            key = np.concatenate(parts).tobytes()
-            if key not in known:
-                known[key] = np.frombuffer(key, dtype=np.int32).tolist()
-            counts.append(known[key])
+            fold_counts = b''.join(parts)
+            counts.append(known.setdefault(fold_counts, fold_counts))
         return cycle_counts(counts)
 
 
 class cycle_counts:
     """
-    One number for each cycle of a layer, kept as one list per fold. Folds with the same numbers
-    share their list.
+    One number for each cycle of a layer. Folds with the same numbers share them.
     """
     #
     def __init__(self, fold_counts):
         """
-        __init__ method.
+        fold_counts: for each fold, the bytes of a numpy array of 32 bit integers.
         """
         self.fold_counts = fold_counts
 
@@ -236,7 +311,17 @@ class cycle_counts:
         """
         Method to go through the cycles from the first one. This can be done more than once.
         """
-        return chain.from_iterable(self.fold_counts)
+        return chain.from_iterable(self._parts())
+
+    #
+    def _parts(self):
+        """
+        Method to get the numbers as lists that are not longer than a window.
+        """
+        for fold_counts in self.fold_counts:
+            fold_counts = np.frombuffer(fold_counts, dtype=np.int32)
+            for start in range(0, fold_counts.shape[0], WINDOW_ELEMS):
+                yield fold_counts[start:start + WINDOW_ELEMS].tolist()
 
 
 class prefetch_order:

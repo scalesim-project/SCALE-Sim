@@ -284,6 +284,8 @@ class double_buffered_scratchpad:
         self.ifmap_buf.release()
         self.filter_buf.release()
         self.ofmap_buf.release()
+        for port in (self.ifmap_port, self.filter_port, self.ofmap_port):
+            port.latency_matrix = []
 
     # The following are just shell methods for users to control each mem individually
     def service_ifmap_reads(self,

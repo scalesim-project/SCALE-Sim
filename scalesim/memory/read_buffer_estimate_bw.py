@@ -6,6 +6,7 @@ bandwidth mode designed for systolic array computations.
 import math
 import numpy as np
 
+from scalesim.compute.demand_stream import window_rows
 from scalesim.memory.read_port import read_port
 from scalesim.memory.trace_store import trace_store
 
@@ -282,24 +283,32 @@ class ReadBufferEstimateBw:
 
         cycles_needed = self.last_prefetch_end_cycle - self.last_prefetch_start_cycle + 1
         max_prefetch_capacity = cycles_needed * self.prefetch_bandwidth
+        assert len(all_addresses) <= max_prefetch_capacity, 'The prefetch does not fit its cycles'
+        all_addresses = np.asarray(all_addresses, dtype=np.int64)
 
-        delta = max_prefetch_capacity - len(all_addresses)
+        # The prefetch takes all the cycles since the last one. For a large layer these can be many
+        # millions, most of them without a request, so the requests are made a part at a time. The
+        # port needs them all at once if it adds up the stalls of a prefetch.
+        step = window_rows(self.prefetch_bandwidth)
+        if self.backing_buffer.ramulator_trace:
+            step = cycles_needed
+        for start in range(0, cycles_needed, step):
+            num_rows = min(step, cycles_needed - start)
+            addresses = all_addresses[start * self.prefetch_bandwidth:
+                                      (start + num_rows) * self.prefetch_bandwidth]
+            prefetch_requests = np.full(num_rows * self.prefetch_bandwidth, -1, dtype=np.int64)
+            prefetch_requests[:addresses.shape[0]] = addresses
+            prefetch_requests = prefetch_requests.reshape((num_rows, self.prefetch_bandwidth))
 
-        if delta > 0:
-            all_addresses += [-1] * delta
+            cycles_arr = np.arange(start, start + num_rows, dtype=float).reshape((num_rows, 1))
+            cycles_arr += self.last_prefetch_start_cycle
 
-        prefetch_requests = np.asarray(all_addresses).reshape((cycles_needed,
-                                                               self.prefetch_bandwidth))
+            response_cycles_arr = \
+                self.backing_buffer.service_reads(incoming_cycles_arr=cycles_arr,
+                                                  incoming_requests_arr_np=prefetch_requests)
 
-        cycles_arr = np.arange(cycles_needed, dtype=float).reshape((cycles_needed, 1))
-        cycles_arr += self.last_prefetch_start_cycle
-
-        response_cycles_arr = \
-            self.backing_buffer.service_reads(incoming_cycles_arr=cycles_arr,
-                                              incoming_requests_arr_np=prefetch_requests)
-
-        # Add the requests to the trace
-        self.trace.append(response_cycles_arr, prefetch_requests)
+            # Add the requests to the trace
+            self.trace.append(response_cycles_arr, prefetch_requests)
         self.trace_valid = True
 
     #

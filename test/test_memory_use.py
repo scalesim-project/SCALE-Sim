@@ -23,8 +23,11 @@ import pytest
 import sim_harness as harness
 from scalesim.compute import demand_stream as demand_module
 from scalesim.compute.demand_stream import (address_matrix, demand_fold, demand_stream,
-                                            prefetch_order)
+                                            fold_list, prefetch_order)
 from scalesim.memory import trace_store as trace_module
+from scalesim.memory.double_buffered_scratchpad_mem import double_buffered_scratchpad
+from scalesim.memory.read_buffer_estimate_bw import ReadBufferEstimateBw
+from scalesim.memory.read_port import read_port
 from scalesim.memory.trace_store import trace_store
 from scalesim.memory.write_buffer_estimate_bw import WriteBufferEstimateBw, writes_per_cycle
 from scalesim.memory.write_port import write_port
@@ -282,3 +285,130 @@ def test_a_finished_layer_keeps_no_folds(tmp_path, dataflow, mode):
     compute.get_demand_matrices()
     assert metrics == (compute.get_ifmap_requests(), compute.get_filter_requests(),
                        compute.get_ofmap_requests(), compute.get_avg_mapping_efficiency())
+
+
+def traced_peak(function):
+    """The most memory, in bytes, that Python and numpy use while the function runs."""
+    tracemalloc.start()
+    try:
+        function()
+        return tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+
+def test_fold_list_gives_the_same_folds():
+    """A fold that is read from the list has the same rows as the one that was added."""
+    matrix = address_matrix(lambda i, j: 100 * i + j, range(12), range(9))
+    other = address_matrix(lambda i, j: i + 7 * j, range(12), range(9))
+    folds = [demand_fold(block, 9, prefix, suffix, skew, flip)
+             for block in (matrix[0:5, 3:9], matrix.transpose()[2:9, 4:12], other[1:4, 0:9],
+                           np.arange(12).reshape(3, 4))
+             for prefix, suffix in ((0, 0), (2, 3))
+             for skew in (False, True) for flip in (False, True)]
+    stored = fold_list()
+    for fold in folds:
+        stored.append(fold)
+    assert len(stored) == len(folds)
+    for before, after in zip(folds, stored):
+        assert before.num_rows == after.num_rows and before.width == after.width
+        assert np.array_equal(before.rows(0, before.num_rows), after.rows(0, after.num_rows))
+
+
+def test_fold_list_takes_little_memory():
+    """A layer can have hundreds of thousands of folds (measured: 1500 bytes for each before)."""
+    matrix = address_matrix(lambda i, j: i + j, range(10 ** 7), range(8))
+    folds = fold_list()
+
+    def add_folds():
+        for start in range(0, 80000, 8):
+            folds.append(demand_fold(matrix[start:start + 8, 0:8], 8, 1, 2, True))
+
+    assert traced_peak(add_folds) / 10 ** 4 < 300
+
+
+def test_a_wide_trace_with_few_requests_is_written_in_parts(tmp_path):
+    """The columns that a row is filled up with count for the size of a part."""
+    store = trace_store(min_width=512)
+    store.set_file(str(tmp_path / "trace.csv"))
+    cycles = np.arange(20000)
+
+    peak = traced_peak(lambda: store.append(cycles, cycles.reshape(-1, 1)))
+    store.finish()
+    size = (tmp_path / "trace.csv").stat().st_size
+    assert size > 40 * 2 ** 20
+    assert peak < size / 2, f"{peak / 2 ** 20:.0f} MB for a file of {size / 2 ** 20:.0f} MB"
+
+
+def fetch_after(cycles, ramulator):
+    """
+    A CALC read buffer that fetches its last addresses in an interval of so many cycles. Returns
+    the calls of its DRAM port, the trace and the peak memory.
+    """
+    port = read_port()
+    port.ramulator_trace = ramulator
+    calls = []
+
+    def service_reads(incoming_requests_arr_np, incoming_cycles_arr):
+        calls.append(incoming_requests_arr_np.shape[0])
+        return incoming_cycles_arr + 1
+
+    port.service_reads = service_reads
+    buffer = ReadBufferEstimateBw()
+    buffer.set_params(backing_buf_obj=port, total_size_bytes=100, word_size=1,
+                      active_buf_frac=0.5, hit_latency=1, backing_buf_default_bw=10)
+    buffer.trace.set_discard()
+
+    def run():
+        for address in range(120):
+            buffer.service_read_line(0 if address < 99 else cycles, [address])
+        buffer.complete_all_prefetches()
+
+    peak = traced_peak(run)
+    return calls, buffer.trace, peak
+
+
+def test_calc_fetch_does_not_keep_a_row_per_cycle():
+    """A fetch lasts as long as the interval since the last one, which can be most of a layer."""
+    cycles = 5 * 10 ** 6
+    calls, trace, peak = fetch_after(cycles, ramulator=False)
+    assert sum(calls) == trace.num_rows > cycles
+    assert max(calls) <= demand_module.WINDOW_ELEMS
+    assert peak < 16 * cycles, f"{peak / cycles:.0f} bytes per cycle"
+
+
+def test_calc_fetch_reaches_ramulator_in_one_call():
+    """The port sums up the stalls of each call, so parts would change the result."""
+    whole = fetch_after(2 * 10 ** 6, ramulator=True)
+    parts = fetch_after(2 * 10 ** 6, ramulator=False)
+    assert sum(whole[0]) == sum(parts[0])
+    assert max(whole[0]) >= 2 * 10 ** 6 > max(parts[0])
+
+
+def test_a_finished_sparse_layer_keeps_no_matrix(tmp_path):
+    """Every matrix of a layer with sparsity is freed, also the pattern of its filter."""
+    case = next(case for case in INVARIANT_CASES if case.name.startswith("sparse"))
+    config = tmp_path / "sparse.cfg"
+    with open(config, "w", encoding="utf-8") as handle:
+        case.effective_config().write(handle)
+    sim = scalesim(save_disk_space=True, verbose=False, config=str(config),
+                   topology=str(harness.REPO_ROOT / case.topology),
+                   layout=str(harness.REPO_ROOT / case.layout))
+    with contextlib.redirect_stdout(io.StringIO()):
+        sim.run_scale(top_path=str(tmp_path / "outputs"))
+    for layer in sim.runner.single_layer_sim_object_list:
+        for part in (layer.op_mat_obj, layer.compute_system):
+            for name, value in vars(part).items():
+                if isinstance(value, np.ndarray):
+                    # A placeholder has the shape of the matrix, but repeats one number
+                    assert value.size == 1 or not any(value.strides), name
+
+
+def test_a_finished_layer_keeps_no_dram_latencies():
+    """In Ramulator mode the ports hold a latency for every DRAM request of the layer."""
+    memory = double_buffered_scratchpad()
+    ports = (memory.ifmap_port, memory.filter_port, memory.ofmap_port)
+    for port in ports:
+        port.latency_matrix = np.ones(1000)
+    memory.release_buffers()
+    assert not any(len(port.latency_matrix) for port in ports)

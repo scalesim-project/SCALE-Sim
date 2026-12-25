@@ -144,6 +144,7 @@ class operand_matrix(object):
         self.filter_addr_matrix = np.broadcast_to(one, (self.conv_window_size, self.num_filters))
         self.ofmap_addr_matrix = np.broadcast_to(one, (self.ofmap_px_per_filt, self.num_filters))
         self.ifmap_addr_matrix_original = self.ifmap_addr_matrix
+        self.sparse_filter_array = np.broadcast_to(one, self.filter_addr_matrix.shape)
         self.matrices_ready_flag = False
 
     #

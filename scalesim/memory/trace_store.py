@@ -114,7 +114,7 @@ class trace_store:
         """
         dtype = np.int64 if self.as_int else float
         end = self._padding(width - addresses.shape[1]) + '\n'
-        step = max(1, BLOCK_ELEMS // (addresses.shape[1] + 1))
+        step = max(1, BLOCK_ELEMS // (width + 1))      # The columns that are added count as well
         for start in range(0, cycles.shape[0], step):
             rows = np.column_stack((cycles[start:start + step],
                                     addresses[start:start + step])).astype(dtype)

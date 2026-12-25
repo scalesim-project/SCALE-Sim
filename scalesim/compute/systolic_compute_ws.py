@@ -9,7 +9,7 @@ import math
 import numpy as np
 from scalesim.scale_config import scale_config as cfg
 from scalesim.compute.demand_stream import (concatenate_folds, demand_fold, demand_stream,
-                                            prefetch_order)
+                                            fold_list, prefetch_order)
 from scalesim.compute.compression import compression as cp
 
 class systolic_compute_ws:
@@ -232,7 +232,7 @@ class systolic_compute_ws:
         Method to describe the ifmap demand of each fold.
         """
         self.ifmap_reads = 0
-        folds = []
+        folds = fold_list()
         for fc in range(self.col_fold):
             # for fr in range(self.row_fold):
             for fr in range(self.row_fold_demand_matrices):
@@ -301,7 +301,7 @@ class systolic_compute_ws:
         self.compute_utility_per_fold = []
         self.row_used_fold = []
         self.col_used_fold = []
-        folds = []
+        folds = fold_list()
         for fc in range(self.col_fold):
             # for fr in range(self.row_fold):
             for fr in range(self.row_fold_demand_matrices):
@@ -372,7 +372,7 @@ class systolic_compute_ws:
         Method to describe the ofmap demand of each fold.
         """
         self.ofmap_writes = 0
-        folds = []
+        folds = fold_list()
         for fc in range(self.col_fold):
             # for fr in range(self.row_fold):
             for fr in range(self.row_fold_demand_matrices):
