@@ -80,6 +80,8 @@ def is_stall_free(writes, bandwidth, total_size_elems, drain_buf_size, latency=0
                 drained = num_lines * bandwidth
                 if last_line - 1 in short_lines:    # only the last line's gap is counted
                     drained -= bandwidth - short_lines[last_line - 1]
+                short_lines = {line: words for line, words in short_lines.items()
+                               if line >= last_line}    # drained lines are not needed again
                 free_space += drained
                 next_line_to_drain = last_line
                 drain_end_cycle = cycle + num_lines - 1 + latency

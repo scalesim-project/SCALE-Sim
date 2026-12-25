@@ -12,7 +12,9 @@ These tests check that
   layer keeps nothing but its metrics.
 """
 
+from array import array
 import contextlib
+from dataclasses import replace
 import filecmp
 import io
 import tracemalloc
@@ -29,9 +31,11 @@ from scalesim.memory.double_buffered_scratchpad_mem import double_buffered_scrat
 from scalesim.memory.read_buffer_estimate_bw import ReadBufferEstimateBw
 from scalesim.memory.read_port import read_port
 from scalesim.memory.trace_store import trace_store
-from scalesim.memory.write_buffer_estimate_bw import WriteBufferEstimateBw, writes_per_cycle
+from scalesim.memory.write_buffer_estimate_bw import (WriteBufferEstimateBw, is_stall_free,
+                                                      writes_per_cycle)
 from scalesim.memory.write_port import write_port
 from scalesim.scale_sim import scalesim
+from scalesim.single_layer_sim import single_layer_sim
 from sim_cases import INVARIANT_CASES
 
 PRESETS = "architecture_presets"
@@ -412,3 +416,119 @@ def test_a_finished_layer_keeps_no_dram_latencies():
         port.latency_matrix = np.ones(1000)
     memory.release_buffers()
     assert not any(len(port.latency_matrix) for port in ports)
+
+
+def layer_sim(tmp_path, mode, dataflow="ws", sparse=False):
+    """A single_layer_sim, as a script that uses SCALE-Sim as a library creates it."""
+    case = large_case(tmp_path, "small", 9, 1, mode)
+    if sparse:
+        case = next(case for case in INVARIANT_CASES if case.name.startswith("sparse"))
+    case = replace(case, overrides=case.overrides + ((PRESETS, "Dataflow", dataflow),))
+    config = tmp_path / "library.cfg"
+    with open(config, "w", encoding="utf-8") as handle:
+        case.effective_config().write(handle)
+    sim = scalesim(save_disk_space=True, verbose=False, config=str(config),
+                   topology=str(harness.REPO_ROOT / case.topology))
+    layer = single_layer_sim()
+    layer.set_params(layer_id=0, config_obj=sim.config, topology_obj=sim.topo,
+                     layout_obj=sim.layout, verbose=False)
+    return layer
+
+
+def saved_files(layer, directory):
+    """The trace files of a layer, by name."""
+    directory.mkdir()
+    layer.save_traces(str(directory))
+    return {path.name: path.read_bytes() for path in directory.rglob("*.csv")}
+
+
+@pytest.mark.parametrize("released", [False, True], ids=["kept", "released"])
+@pytest.mark.parametrize("mode", ["CALC", "USER"])
+def test_a_second_run_has_only_its_own_traces(tmp_path, mode, released):
+    """The objects of a layer can be used again. The SRAM requests of both runs are the same."""
+    layer = layer_sim(tmp_path, mode)
+    layer.run()
+    first = saved_files(layer, tmp_path / "first")
+    start_stop = layer.memory_system.get_ifmap_sram_start_stop_cycles()
+    if released:
+        layer.release_matrices()
+    layer.run()
+    second = saved_files(layer, tmp_path / "second")
+    assert len(first) == 6
+    assert all(second[name] == first[name] for name in first if "SRAM" in name)
+    assert layer.memory_system.get_ifmap_sram_start_stop_cycles() == start_stop
+
+
+def test_a_sparse_layer_runs_again_after_it_was_released(tmp_path):
+    """Its operands are arrays that were freed. They are created again."""
+    layer = layer_sim(tmp_path, "USER", sparse=True)
+    num_rows = []
+    for _ in range(2):
+        layer.run()
+        num_rows.append([len(trace) for trace in layer.memory_system.get_sram_trace_matrices()])
+        layer.release_matrices()
+    assert num_rows[0] == num_rows[1] and num_rows[0][0] > 0
+
+
+@pytest.mark.parametrize("new_params", [True, False])
+def test_one_memory_system_services_two_demands(new_params):
+    """The SRAM traces and their start cycles are the ones of the last demand."""
+    memory = double_buffered_scratchpad()
+    for first_row, num_rows in ((2, 60), (31, 90)):
+        demand = np.full((num_rows, 2), -1)
+        demand[first_row:] = np.arange(2 * (num_rows - first_row)).reshape(-1, 2)
+        if new_params or first_row == 2:
+            memory.set_params(verbose=False, ifmap_buf_size_bytes=512, filter_buf_size_bytes=512,
+                              ofmap_buf_size_bytes=512)
+            addresses = np.arange(256).reshape(1, -1)
+            memory.set_read_buf_prefetch_matrices(addresses, addresses)
+        memory.service_memory_requests(demand, demand, demand)
+        for trace in memory.get_sram_trace_matrices():
+            assert trace.shape[0] == num_rows
+        assert memory.get_ofmap_sram_start_stop_cycles()[0] >= first_row
+
+
+def test_trace_file_takes_rows_after_it_was_finished(tmp_path):
+    """finish() completes the file, but a buffer that is used again adds more rows."""
+    in_file, in_memory = trace_store(), trace_store()
+    in_file.set_file(str(tmp_path / "trace.csv"))
+    for width in (2, 3, 1):
+        for store in (in_file, in_memory):
+            store.append(np.arange(4), np.arange(4 * width).reshape(4, width))
+            store.finish()
+    in_memory.save(str(tmp_path / "whole.csv"))
+    assert (tmp_path / "trace.csv").read_bytes() == (tmp_path / "whole.csv").read_bytes()
+    in_file.clear()
+    assert in_file.num_rows == 0 and in_file.width == 0
+
+
+def test_released_operands_give_no_prefetch_order(tmp_path):
+    """With sparsity the operands are arrays. Without them there is no prefetch matrix."""
+    layer = layer_sim(tmp_path, "USER", sparse=True)
+    layer.run()
+    layer.release_matrices()
+    with pytest.raises(AssertionError, match="have been released"):
+        layer.compute_system.get_ifmap_prefetch_mat()
+    with pytest.raises(AssertionError, match="have been released"):
+        layer.compute_system.get_filter_prefetch_mat()
+
+
+@pytest.mark.parametrize("dataflow", ["ws", "os", "is"])
+def test_metrics_of_a_fold_are_plain_numbers(tmp_path, dataflow):
+    """They stay until the end of the run, for every fold of every layer (96 bytes before)."""
+    layer = layer_sim(tmp_path, "CALC", dataflow)
+    layer.run()
+    system = layer.compute_system
+    names = ("mapping_efficiency_per_fold", "compute_utility_per_fold", "row_used_fold",
+             "col_used_fold")
+    assert all(isinstance(getattr(system, name), array) for name in names)
+    assert len(system.row_used_fold) == len(system.get_demand_stream().ofmap_folds)
+
+
+def test_calc_estimate_forgets_lines_that_were_drained():
+    """With a small OFMAP SRAM, a line is closed early every few cycles."""
+    writes = [100] * 10 ** 5
+    result = []
+    peak = traced_peak(lambda: result.append(is_stall_free(writes, 256, 1024, 100)))
+    assert result == [True]
+    assert peak < 10 ** 5, f"{peak / len(writes):.0f} bytes per cycle"      # 107 before

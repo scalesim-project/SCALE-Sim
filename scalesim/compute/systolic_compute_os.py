@@ -5,6 +5,7 @@ metrics such as mapping efficiency and compute utilization. It also tracks read 
 for IFMAP, Filter, and OFMAP operations.
 """
 
+from array import array
 import math
 import numpy as np
 from scalesim.scale_config import scale_config as cfg
@@ -53,12 +54,12 @@ class systolic_compute_os:
         self.filter_reads = 0
         self.ofmap_writes = 0
 
-        self.mapping_efficiency_per_fold = []
-        self.compute_utility_per_fold = []
+        self.mapping_efficiency_per_fold = array('d')
+        self.compute_utility_per_fold = array('d')
 
         # Used PE array (for Accelergy action counts)
-        self.row_used_fold = []
-        self.col_used_fold = []
+        self.row_used_fold = array('q')
+        self.col_used_fold = array('q')
 
         # Flags
         self.params_set_flag = False
@@ -70,6 +71,7 @@ class systolic_compute_os:
         self.filter_demand_folds = None
         self.ofmap_demand_folds = None
         self.released_flag = False      # the folds were known, but have been released
+        self.operands_released_flag = False     # the operands as well, as they were arrays
 
     #
     def set_params(self,
@@ -101,6 +103,14 @@ class systolic_compute_os:
 
         self.row_fold = math.ceil(self.Sr / self.arr_row)
         self.col_fold = math.ceil(self.Sc / self.arr_col)
+
+        if self.operands_released_flag:
+            # There are new operands. Describe the folds again
+            self.ifmap_demand_folds = None
+            self.filter_demand_folds = None
+            self.ofmap_demand_folds = None
+            self.released_flag = False
+            self.operands_released_flag = False
 
         self.params_set_flag = True
 
@@ -145,12 +155,14 @@ class systolic_compute_os:
         Method to get the order in which the ifmap addresses are prefetched.
         """
         assert self.params_set_flag, 'Parameters are not set'
+        assert not self.operands_released_flag, \
+               'The operand matrices of this layer have been released'
 
         # The usage of row idx in cols is correct as this is the transposed matrix
         # Thus, Sr is along the cols and T is along the rows of this matrix
         # This is how the traces will be generated as well
-        folds = [self.ifmap_op_mat_trans[:, fr * self.arr_row: (fr + 1) * self.arr_row]
-                 for fr in range(self.row_fold)]
+        folds = (self.ifmap_op_mat_trans[:, fr * self.arr_row: (fr + 1) * self.arr_row]
+                 for fr in range(self.row_fold))
 
         # If there is under utilization, null requests fill the rest of the array rows
         return prefetch_order(folds, self.arr_row, diagonal=True)
@@ -161,9 +173,11 @@ class systolic_compute_os:
         Method to get the order in which the filter addresses are prefetched.
         """
         assert self.params_set_flag, 'Parameters are not set'
+        assert not self.operands_released_flag, \
+               'The operand matrices of this layer have been released'
 
-        folds = [self.filter_op_mat[:, fc * self.arr_col: (fc + 1) * self.arr_col]
-                 for fc in range(self.col_fold)]
+        folds = (self.filter_op_mat[:, fc * self.arr_col: (fc + 1) * self.arr_col]
+                 for fc in range(self.col_fold))
 
         return prefetch_order(folds, self.arr_col, diagonal=True)
 
@@ -299,10 +313,10 @@ class systolic_compute_os:
         efficiency and the compute utilization.
         """
         self.ofmap_writes = 0
-        self.mapping_efficiency_per_fold = []
-        self.compute_utility_per_fold = []
-        self.row_used_fold = []
-        self.col_used_fold = []
+        self.mapping_efficiency_per_fold = array('d')
+        self.compute_utility_per_fold = array('d')
+        self.row_used_fold = array('q')
+        self.col_used_fold = array('q')
         folds = fold_list()
         for fc in range(self.col_fold):
             for fr in range(self.row_fold):
@@ -387,6 +401,7 @@ class systolic_compute_os:
             self.ifmap_demand_folds = []
             self.filter_demand_folds = []
             self.ofmap_demand_folds = []
+            self.operands_released_flag = True
 
     #
     def get_ifmap_prefetch_mat(self):

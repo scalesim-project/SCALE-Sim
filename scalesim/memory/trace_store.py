@@ -36,8 +36,18 @@ class trace_store:
         """
         self.as_int = as_int
         self.pad_value = pad_value
-        self.width = min_width
+        self.min_width = min_width
+        self._keep = True
+        self._filename = None
+        self._file = None
+        self._remove_rows()
 
+    #
+    def _remove_rows(self):
+        """
+        Method to start with an empty trace.
+        """
+        self.width = self.min_width
         self.num_rows = 0
         self.first_cycle = 0
         self.last_cycle = 0
@@ -45,10 +55,15 @@ class trace_store:
         self.max_cycle = 0
 
         self._blocks = []           # (cycles, addresses), only if the trace stays in memory
-        self._keep = True
-        self._filename = None
-        self._file = None
         self._segments = []         # [number of rows, width] of consecutive rows in the file
+
+    #
+    def clear(self):
+        """
+        Method to remove all rows. New rows go to the same place as before.
+        """
+        self.finish()
+        self._remove_rows()
 
     #
     def set_file(self, filename):
@@ -92,7 +107,8 @@ class trace_store:
             self._blocks.append((cycles, addresses))
         elif self._filename is not None:
             if self._file is None:
-                self._file = open(self._filename, 'w', encoding='ascii')
+                # Rows that come after finish() are added to the file
+                self._file = open(self._filename, 'a' if self._segments else 'w', encoding='ascii')
             if self._segments and self._segments[-1][1] == self.width:
                 self._segments[-1][0] += cycles.shape[0]
             else:

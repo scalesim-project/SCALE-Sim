@@ -342,10 +342,12 @@ class prefetch_order:
         """
         self.width = width
         self.diagonal = diagonal
-        self.folds = [demand_fold(block, width) for block in blocks]
-        self.fold_starts = []       # first row of each fold in the stacked matrix
+        self.folds = fold_list()
+        self.fold_starts = array('q')       # first row of each fold in the stacked matrix
         self.num_rows = 0
-        for fold in self.folds:
+        for block in blocks:
+            fold = demand_fold(block, width)
+            self.folds.append(fold)
             self.fold_starts.append(self.num_rows)
             self.num_rows += fold.num_rows
         self.size = self.num_rows * width

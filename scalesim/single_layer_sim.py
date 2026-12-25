@@ -232,8 +232,10 @@ class single_layer_sim:
                                            filter_op_mat=filter_op_mat,
                                            ofmap_op_mat=ofmap_op_mat)
 
-        # 1.4 Get the order in which both operands are prefetched
-        ifmap_prefetch_order, filter_prefetch_order = self.compute_system.get_prefetch_orders()
+        # 1.4 Get the order in which both operands are prefetched. Only USER mode prefetches
+        ifmap_prefetch_order, filter_prefetch_order = None, None
+        if self.config.use_user_dram_bandwidth():
+            ifmap_prefetch_order, filter_prefetch_order = self.compute_system.get_prefetch_orders()
 
         # 1.4 Get the customed layout for ifmap and filter when it's being specified.
         if self.using_ifmap_custom_layout:

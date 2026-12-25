@@ -29,6 +29,14 @@ class sram_trace:
         __init__ method.
         """
         self.store = trace_store(as_int=True)
+        self.clear()
+
+    #
+    def clear(self):
+        """
+        Method to remove the rows of an earlier run.
+        """
+        self.store.clear()
         self.start_cycle = 0
         self.stop_cycle = 0
         self._started = False
@@ -132,6 +140,11 @@ class double_buffered_scratchpad:
         self.topo = topo
         self.config = config
         self.use_ramulator_trace = config.get_ramulator_trace()
+
+        # The traces start again, like the ones of the new buffers below
+        self.ifmap_sram_trace = sram_trace()
+        self.filter_sram_trace = sram_trace()
+        self.ofmap_sram_trace = sram_trace()
 
         self.estimate_bandwidth_mode = estimate_bandwidth_mode
 
@@ -356,6 +369,8 @@ class double_buffered_scratchpad:
 
         self.total_cycles = 0
         self.stall_cycles = 0
+        for trace in (self.ifmap_sram_trace, self.filter_sram_trace, self.ofmap_sram_trace):
+            trace.clear()
 
         ifmap_hit_latency = self.ifmap_buf.get_hit_latency()
         filter_hit_latency = self.filter_buf.get_hit_latency()
