@@ -640,6 +640,75 @@ class overlapping_order(array_order):
         return self._elems[positions % self._elems.size]
 
 
+class line_order(overlapping_order):
+    """
+    The prefetch order of an operand that is fetched in lines of a custom layout.
+    """
+    #
+    def __init__(self, lines, order):
+        """
+        'lines' has one line of the layout in each row, and 'order' has the rows in the order in
+        which they are fetched. Null requests (-1) fill up a line that is not full.
+        """
+        self.line_starts = np.arange(len(order), dtype=np.int64) * lines.shape[1]
+        starts = np.asarray(order, dtype=np.int64) * lines.shape[1]
+        super().__init__(lines, starts, lines.shape[1], int(starts[-1]) + lines.shape[1])
+
+
+class layout_order(array_order):
+    """
+    The prefetch order of an operand with a custom layout. The SRAM holds lines of the layout, so
+    the buffer fetches whole lines.
+    """
+    #
+    def __init__(self, matrix, line_size, demand, operand):
+        """
+        'matrix' has the addresses in the order of the layout, and 'line_size' of them are in one
+        line of the SRAM. 'demand' is the demand_stream of the layer, and 'operand' the place of
+        this operand in its windows: 0 for the IFMAP and 1 for the filter.
+        """
+        super().__init__(matrix)
+        self._line_size = line_size
+        self._demand = demand
+        self._operand = operand
+
+    #
+    def for_buffer(self, active_words, prefetch_words):
+        """
+        Method to get the prefetch order for a buffer that holds 'active_words' addresses and
+        replaces 'prefetch_words' of them at a time. If the operand does not fit, the lines are
+        fetched in the order in which the array needs them. A line is fetched again if the array
+        needs it after the buffer has moved on.
+        """
+        addresses = self._elems[self._elems != -1]  # Null requests do not take any space
+        if addresses.size <= active_words:
+            return self
+
+        num_lines = math.ceil(addresses.size / self._line_size)
+        lines = np.full((num_lines, self._line_size), -1, dtype=np.int64)
+        lines.ravel()[:addresses.size] = addresses
+        first_address = int(addresses.min())
+        line_of = np.zeros(int(addresses.max()) - first_address + 1, dtype=np.int64)
+        line_of[addresses - first_address] = np.arange(addresses.size) // self._line_size
+
+        order = array('q')
+        places = [-1] * num_lines   # where each line is in the order (the last time)
+        active_start, active_lines = 0, active_words // self._line_size
+        for window in self._demand.windows():
+            used = window[self._operand]
+            used = line_of[used[used != -1] - first_address]
+            is_new = np.ones(used.size, dtype=bool)     # not the same line as the use before
+            is_new[1:] = used[1:] != used[:-1]
+            for line in used[is_new].tolist():
+                if places[line] >= active_start:
+                    continue        # The line is still in the buffer
+                if len(order) == active_start + active_lines:
+                    active_start += prefetch_words // self._line_size
+                places[line] = len(order)
+                order.append(line)
+        return line_order(lines, order)
+
+
 def _shift(addresses, distance):
     """
     Function to add a distance to addresses, but not to null requests (-1).

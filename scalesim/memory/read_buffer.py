@@ -5,7 +5,7 @@ Double buffer read memory implementation
 import math
 import numpy as np
 
-from scalesim.compute.demand_stream import array_order, group_order, order_windows
+from scalesim.compute.demand_stream import array_order, group_order, line_order, order_windows
 from scalesim.memory.read_port import read_port
 from scalesim.memory.trace_store import trace_store
 
@@ -221,7 +221,9 @@ class read_buffer:
 
         line_starts = [np.zeros(1, dtype=np.int64)]
         num_seen = 0
-        for start, addresses in order_windows(self.fetch_order):
+        # (the lines of a custom layout are known already, if the buffer has to change them)
+        lines_known = isinstance(self.fetch_order, line_order)
+        for start, addresses in () if lines_known else order_windows(self.fetch_order):
             positions = np.flatnonzero(addresses != -1) + start
             # A line ends with every elems_per_set-th address
             first_end = elems_per_set - 1 - num_seen % elems_per_set
@@ -232,6 +234,8 @@ class read_buffer:
         self.line_starts = np.concatenate(line_starts)
         if num_seen > 0 and num_seen % elems_per_set == 0:
             self.line_starts = self.line_starts[:-1]    # There are none
+        if lines_known:
+            self.line_starts = self.fetch_order.line_starts
         num_lines = self.line_starts.size
 
         if num_lines > max_num_active_buf_lines:

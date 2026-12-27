@@ -11,7 +11,7 @@ from scalesim.compute.compression import compression as cp
 from scalesim.scale_config import scale_config as cfg
 from scalesim.topology_utils import topologies as topo
 from scalesim.layout_utils import layouts as layout
-from scalesim.compute.demand_stream import array_order, group_order, repeated_stream
+from scalesim.compute.demand_stream import group_order, layout_order, repeated_stream
 from scalesim.compute.operand_matrix import operand_matrix as opmat
 from scalesim.compute.systolic_compute_os import systolic_compute_os
 from scalesim.compute.systolic_compute_ws import systolic_compute_ws
@@ -246,14 +246,6 @@ class single_layer_sim:
                 ifmap_prefetch_order = group_order(ifmap_prefetch_order, ifmap_step)
                 filter_prefetch_order = group_order(filter_prefetch_order, filter_step)
 
-        # 1.4 Get the customed layout for ifmap and filter when it's being specified.
-        if self.using_ifmap_custom_layout:
-            ifmap_prefetch_order = \
-                array_order(self.op_mat_obj.get_ifmap_prefetch_matrix_custom_layout())
-        if self.using_filter_custom_layout:
-            filter_prefetch_order = \
-                array_order(self.op_mat_obj.get_filter_prefetch_matrix_custom_layout())
-    
         # 1.5 Get the demand for the 2 operands and the output. It is generated a few cycles at a
         # time while the memory system services it; the matrices of a large layer do not fit in
         # memory
@@ -261,6 +253,17 @@ class single_layer_sim:
         if self.num_groups > 1:
             demand = repeated_stream(demand, self.num_groups,
                                      self.op_mat_obj.get_group_address_steps())
+
+        # 1.5 Get the customed layout for ifmap and filter when it's being specified. The order in
+        # which its lines are prefetched depends on the demand
+        if self.using_ifmap_custom_layout:
+            ifmap_prefetch_order = \
+                layout_order(self.op_mat_obj.get_ifmap_prefetch_matrix_custom_layout(),
+                             self.config.ifmap_sram_bank_bandwidth, demand, operand=0)
+        if self.using_filter_custom_layout:
+            filter_prefetch_order = \
+                layout_order(self.op_mat_obj.get_filter_prefetch_matrix_custom_layout(),
+                             self.config.filter_sram_bank_bandwidth, demand, operand=1)
 
         # 1.6 Get PE action counts for Accelergy energy estimation
         self.ifmap_write_action_count, self.ifmap_read_action_count, self.filter_write_action_count, self.filter_read_action_count, \
