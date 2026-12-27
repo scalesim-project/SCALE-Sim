@@ -370,58 +370,78 @@ class prefetch_order:
         self.repeats = repeats
         self.folds = fold_list()
         self.fold_starts = array('q')       # index of the first address of each fold in the list
-        self.num_rows = 0
+        self.fold_offsets = array('q')      # and its index in the fold
+        self.size = 0                       # number of addresses in the list
         for block in blocks:
             self.append(demand_fold(block, width, skew=diagonal, flip=flip))
         self._part_size = WINDOW_ELEMS
         self._cache = OrderedDict()
 
     #
-    def append(self, fold):
+    def append(self, fold, start=0, stop=None):
         """
-        Method to add a fold at the end of the list.
+        Method to add a fold at the end of the list, or only its addresses at indices start to
+        stop - 1.
         """
         self.folds.append(fold)
         self.fold_starts.append(self.size)
-        self.num_rows += fold.block.shape[0]
-
-    #
-    @property
-    def size(self):
-        """
-        Number of addresses in the list.
-        """
-        return self.num_rows * self.width
+        self.fold_offsets.append(start)
+        self.size += (fold.block.shape[0] * self.width if stop is None else stop) - start
 
     #
     def for_buffer(self, active_words, prefetch_words):
         """
         Method to get the prefetch order for a buffer that holds 'active_words' addresses and
-        replaces 'prefetch_words' of them at a time. A fold that is used several times in a row is
-        fetched once if the buffer holds all of it at one time. Otherwise it has to be fetched
-        again.
+        replaces 'prefetch_words' of them at a time. If a fold is used several times in a row, only
+        the addresses that are not in the buffer any more are fetched again.
         """
         if self.repeats == 1:
             return self
 
         order = prefetch_order((), self.width, self.diagonal)
-        start = 0       # Null requests do not take any space in the buffer
+        num_words, active_start = 0, 0      # Null requests do not take any space in the buffer
         for fold in self.folds:
-            words = fold.block.shape[0] * fold.block.shape[1]
-            # The buffer moves on until it has the last address of the fold. Is the first one still
-            # in it?
-            moves = max(0, math.ceil((start + words - active_words) / prefetch_words))
-            if words > active_words:
-                times = self.repeats
-            elif moves * prefetch_words > start:
-                times = min(2, self.repeats)    # After the first use, the rest of it and the
-                                                # start of the second copy are in the buffer
-            else:
-                times = 1
-            for _ in range(times):
-                order.append(fold)
-            start += times * words
+            rows, cols = fold.block.shape
+            parts = []      # (first word, last word + 1, place in the buffer) of this fold
+            for _ in range(self.repeats):
+                word, first_place = 0, num_words
+                while word < rows * cols:
+                    # The words of each part that are still in the buffer
+                    held = [(max(first, first + active_start - place), last)
+                            for first, last, place in parts]
+                    end = max((last for first, last in held if first <= word < last), default=word)
+                    if end > word:
+                        word = end
+                        continue
+                    if num_words == active_start + active_words:
+                        active_start += prefetch_words
+                        continue
+                    end = min((first for first, last in held if word < first < last),
+                              default=rows * cols)
+                    end = min(end, word + active_start + active_words - num_words)
+                    order.append(fold, self._entry_of_word(word, rows, cols),
+                                 self._entry_of_word(end, rows, cols))
+                    parts.append((word, end, num_words))
+                    num_words += end - word
+                    word = end
+                if num_words == first_place:
+                    break           # The buffer holds the whole fold
+                parts = [part for part in parts if part[2] + part[1] - part[0] > active_start]
         return order
+
+    #
+    def _entry_of_word(self, word, rows, cols):
+        """
+        Method to get the index of a word in a fold with this many rows and columns, if the null
+        requests that fill the rows count as well.
+        """
+        if word == rows * cols:
+            return rows * self.width
+        if not self.diagonal:
+            return word // cols * self.width + word % cols
+        diag = self._diagonal_of(word, rows, cols)
+        return word + self._entries_before_diagonal(diag, rows, self.width) \
+                    - self._entries_before_diagonal(diag, rows, cols)
 
     #
     @staticmethod
@@ -438,14 +458,14 @@ class prefetch_order:
         return rows * cols - left * (left + 1) // 2
 
     #
-    def _diagonal_of(self, idx, rows):
+    def _diagonal_of(self, idx, rows, cols):
         """
-        Method to get the diagonal that has entry idx of a fold with this number of rows.
+        Method to get the diagonal that has entry idx of a matrix of this size.
         """
-        low, high = 0, rows + self.width - 1
+        low, high = 0, rows + cols - 1
         while high - low > 1:
             middle = (low + high) // 2
-            if self._entries_before_diagonal(middle, rows, self.width) <= idx:
+            if self._entries_before_diagonal(middle, rows, cols) <= idx:
                 low = middle
             else:
                 high = middle
@@ -463,7 +483,7 @@ class prefetch_order:
 
         # A diagonal of the block is a row of its demand, read from left to right
         num_rows = fold.block.shape[0]
-        first, last = self._diagonal_of(start, num_rows), self._diagonal_of(stop - 1, num_rows)
+        first, last = (self._diagonal_of(idx, num_rows, self.width) for idx in (start, stop - 1))
         row_ids = np.arange(first, last + 1)[:, np.newaxis] - np.arange(self.width)
         addresses = fold.rows(first, last + 1)[(row_ids >= 0) & (row_ids < num_rows)]
         offset = self._entries_before_diagonal(first, num_rows, self.width)
@@ -477,10 +497,12 @@ class prefetch_order:
         parts = []
         fold_id = bisect_right(self.fold_starts, start) - 1
         while start < stop:
-            fold, fold_start = self.folds[fold_id], self.fold_starts[fold_id]
-            end = min(stop, fold_start + fold.block.shape[0] * self.width)
+            fold = self.folds[fold_id]
+            offset = self.fold_offsets[fold_id] - self.fold_starts[fold_id]
+            end = min(stop, self.fold_starts[fold_id + 1]
+                      if fold_id + 1 < len(self.fold_starts) else self.size)
             if end > start:
-                parts.append(self._fold_addresses(fold, start - fold_start, end - fold_start))
+                parts.append(self._fold_addresses(fold, start + offset, end + offset))
             start = end
             fold_id += 1
         return np.concatenate(parts)

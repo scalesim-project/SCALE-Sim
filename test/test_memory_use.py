@@ -113,17 +113,42 @@ def test_prefetch_order(diagonal, flip, shapes, width, window_elems, monkeypatch
     assert order.matrix().shape == ((1, order.size) if diagonal else (order.size // width, width))
 
 
-@pytest.mark.parametrize("active_words, copies", [(24, [1, 1, 1]), (12, [1, 2, 1]), (8, [3, 3, 1])])
-def test_prefetch_order_of_folds_that_are_used_again(active_words, copies):
-    """A fold that is used three times in a row is fetched once if the buffer holds all of it, and
-    three times if it is larger than the buffer. If the buffer moves on in the middle of the fold,
-    it is fetched twice: the second copy stays in the buffer for the last use."""
-    folds = [np.arange(rows * 2).reshape(rows, 2) + 100 * i for i, rows in enumerate((5, 6, 1))]
-    order = prefetch_order(folds, 2, diagonal=False, repeats=3)
-    expected = np.concatenate([np.tile(fold.ravel(), times) for fold, times in zip(folds, copies)])
-    for_buffer = order.for_buffer(active_words, prefetch_words=active_words)
-    np.testing.assert_array_equal(for_buffer.read(0, for_buffer.size), expected)
-    assert order.size == 24     # the list itself does not change
+def fetches_of_a_small_buffer(uses, active_words, prefetch_words):
+    """The words that a buffer has to fetch, one word at a time, to serve these uses in order."""
+    fetched, places, active_start = [], {}, 0
+    for word in uses:
+        if places.get(word, -1) < active_start:
+            if len(fetched) == active_start + active_words:
+                active_start += prefetch_words
+            places[word] = len(fetched)
+            fetched.append(word)
+    return fetched
+
+
+@pytest.mark.parametrize("active_words, prefetch_words", [(100, 100), (24, 24), (13, 13), (12, 12),
+                                                          (8, 8), (12, 7), (9, 4)])
+@pytest.mark.parametrize("diagonal, flip", [(False, False), (False, True), (True, False)])
+@pytest.mark.parametrize("repeats", [1, 2, 5])
+def test_prefetch_order_of_folds_that_are_used_again(active_words, prefetch_words, diagonal, flip,
+                                                     repeats):
+    """If a fold is used several times in a row, only the words that are not in the buffer any more
+    are fetched again."""
+    blocks = [np.arange(rows * cols).reshape(rows, cols) + 100 * i
+              for i, (rows, cols) in enumerate(((5, 3), (4, 2), (1, 1), (6, 3), (3, 3)))]
+    uses = []
+    for block in blocks:
+        fold = prefetch_order([block], 3, diagonal, flip)
+        fold = fold.read(0, fold.size)
+        uses.extend(fold[fold != -1].tolist() * repeats)
+
+    order = prefetch_order(blocks, 3, diagonal, flip, repeats)
+    size = order.size
+    for_buffer = order.for_buffer(active_words, prefetch_words)
+    fetched = for_buffer.read(0, for_buffer.size)
+    if repeats > 1:
+        uses = fetches_of_a_small_buffer(uses, active_words, prefetch_words)
+    assert fetched[fetched != -1].tolist() == uses
+    assert order.size == size       # the list itself does not change
 
 
 def test_address_matrix_slices_and_transposes_like_an_array():
