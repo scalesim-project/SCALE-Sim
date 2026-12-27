@@ -45,11 +45,11 @@ def test_command_line_prints_the_same(tmp_path, traces):
     """-j changes neither the printed text nor REPEAT_CYCLE.csv, which all layers add to."""
     config = harness.REPO_ROOT / "rundir-accelergy/scale.cfg"       # has Accelergy parameters
     runs = [run_cli(config, GEMM, tmp_path / jobs, "-j", jobs, "-s", traces)
-            for jobs in ("1", "2")]
+            for jobs in ("1", "3")]
     assert [run.returncode for run in runs] == [0, 0], runs[1].stderr[-2000:]
     assert runs[0].stdout == runs[1].stdout and "Running Layer 1" in runs[0].stdout
     files = output_files(tmp_path / "1")
-    assert files == output_files(tmp_path / "2")
+    assert files == output_files(tmp_path / "3")
     assert any(name.endswith("REPEAT_CYCLE.csv") for name in files)
 
 

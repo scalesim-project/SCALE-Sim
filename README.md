@@ -62,6 +62,10 @@ SCALE-Sim writes only the reports by default, so add `-s Y` to save the SRAM and
 
 ```$ python3 -m scalesim.scale -c <path_to_config_file> -t <path_to_topology_file> -p <path_to_output_log_dir> -s Y```
 
+Use `-j N` (or `--jobs N`) to simulate up to N layers at a time, each on a separate CPU core. The default is `-j 1` (one layer at a time), and `-j 0` uses all CPU cores.
+
+```$ python3 -m scalesim.scale -c <path_to_config_file> -t <path_to_topology_file> -p <path_to_output_log_dir> -j 4```
+
 ### *Running from source*
 
 The above method uses the installed package for running the simulator.
