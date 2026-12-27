@@ -131,7 +131,7 @@ class PrefetchCursorTests(unittest.TestCase):
         self.assertEqual(self.valid(port.requests[1]),
                          [5, 6, 7, 8, 9])
         self.assertEqual(self.valid(port.requests[2]),
-                         [0, 1, 2])
+                         [0, 1, 2, 3, 4])
 
         np.testing.assert_array_equal(
             buf.fetch_matrix, original
@@ -155,6 +155,7 @@ class PrefetchCursorTests(unittest.TestCase):
             word_size=1,
             active_buf_frac=0.5,
             backing_buf_bw=4,
+            sram_bandwidth=6,
             num_bank=2,
             enable_layout_evaluation=True
         )
@@ -167,8 +168,8 @@ class PrefetchCursorTests(unittest.TestCase):
         np.testing.assert_array_equal(
             port.requests[1],
             np.array([
-                [-1, 5, 6, 7],
-                [8, 9, -1, -1]
+                [-1, -1, 6, 7],
+                [8, 9, 10, 11]
             ])
         )
 

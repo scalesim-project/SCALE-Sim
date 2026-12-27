@@ -95,6 +95,21 @@ def test_a_small_sram_does_not_fetch_data_more_often_than_it_is_used(tmp_path, r
         assert num_fetched <= num_used + 1024, operand      # + what is left in the SRAM at the end
 
 
+@pytest.mark.parametrize("dataflow", ["ws", "os"])
+def test_a_larger_sram_does_not_need_more_dram_reads(tmp_path, dataflow):
+    """The IFMAP has 4096 words. It is larger than half of these SRAMs, but smaller than the whole
+    SRAM. The buffer has to replace only the rest of it (reported in issue #26).
+
+    When it fetched half an SRAM each time, 7 kB needed 211,456 reads and 4 kB only 32,768.
+    """
+    reads = {}
+    for sram_kb in (4, 5, 6, 7):
+        result = run(tmp_path, "gemm, 64, 64, 64,", dataflow, sram_kb, bandwidth=4)
+        reads[sram_kb] = result.records("DETAILED_ACCESS_REPORT.csv")[0]["DRAM IFMAP Reads"]
+    # + one refill at most, because the refills do not end with the operand
+    assert max(reads.values()) <= reads[4] + 2048, reads
+
+
 @pytest.mark.parametrize("dataflow", ["ws", "is", "os"])
 def test_enough_bandwidth_gives_no_stalls(tmp_path, dataflow):
     """The array uses 8 IFMAP and 8 filter words per cycle at most, and the DRAM gives 10."""
