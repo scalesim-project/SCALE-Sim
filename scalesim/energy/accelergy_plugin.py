@@ -33,12 +33,12 @@ class energymodel:
         self.DRAM_bank_size  = dram_bank_size
         self.DRAM_row_size = dram_row_size
 
-        self.ifmap_sram_repeat = self.sram_repeat_check(bank_size=self.SRAM_bank_size, memory = memory_system.ifmap_trace_matrix, row_size=self.SRAM_row_size)
+        self.ifmap_sram_repeat = self.sram_repeat_check(bank_size=self.SRAM_bank_size, memory = memory_system.ifmap_sram_trace.store, row_size=self.SRAM_row_size)
         self.ifmap_dram_repeat = self.dram_repeat_check(bank_size=self.DRAM_bank_size, memory = memory_system.ifmap_buf, row_size=self.DRAM_row_size)
-        self.filter_sram_repeat = self.sram_repeat_check(bank_size=self.SRAM_bank_size, memory = memory_system.filter_trace_matrix, row_size=self.SRAM_row_size)
+        self.filter_sram_repeat = self.sram_repeat_check(bank_size=self.SRAM_bank_size, memory = memory_system.filter_sram_trace.store, row_size=self.SRAM_row_size)
         self.filter_dram_repeat = self.dram_repeat_check(bank_size=self.DRAM_bank_size, memory = memory_system.filter_buf, row_size=self.DRAM_row_size)
-        self.ofmap_sram_repeat = self.sram_repeat_check(bank_size=self.SRAM_bank_size, memory = memory_system.ofmap_trace_matrix, row_size=self.SRAM_row_size)
-        self.ofmap_dram_repeat = self.dram_repeat_check(bank_size=self.DRAM_bank_size, memory = memory_system.ofmap_buf, row_size=self.DRAM_row_size)
+        self.ofmap_sram_repeat = self.sram_repeat_check(bank_size=self.SRAM_bank_size, memory = memory_system.ofmap_sram_trace.store, row_size=self.SRAM_row_size)
+        self.ofmap_dram_repeat = self.dram_repeat_check(bank_size=self.DRAM_bank_size, memory = memory_system.ofmap_buf, row_size=self.DRAM_row_size, first_col=2)
         
         self.generate_report(top_path, layer_id)
 
@@ -82,35 +82,40 @@ class energymodel:
         return total_repeat 
 
 
+    # Function for SRAM and DRAM. The trace is read in blocks, since a large one does not fit in
+    # memory. Only the last bank_size rows are needed of the rows before the current one.
+    def trace_repeat_check(self, bank_size, trace, row_size, first_col=1):
+
+        trace_repeat_count = 0
+        last_rows = None
+
+        for block in trace.blocks():
+            rows = block[:, first_col:]
+            rows = rows - (np.abs(rows) == 1) * 2
+            num_old = 0
+            if last_rows is not None:
+                num_old = last_rows.shape[0]
+                rows = np.concatenate((last_rows, rows), axis=0)
+
+            # The very first row of the trace has no rows before it
+            for index in range(num_old if last_rows is not None else 1, rows.shape[0]):
+                previous_cycle = rows[max(index-bank_size, 0):index]
+                trace_repeat_count += self.repeat_check_each_trace(previous_cycle, rows[index], row_size)
+
+            last_rows = rows[max(rows.shape[0]-bank_size, 0):]
+
+        return trace_repeat_count
+
+
     # Function for DRAM
-    def dram_repeat_check(self, bank_size, memory, row_size = 1):
+    # The addresses of the OFMAP trace are counted from the second one on (first_col=2)
+    def dram_repeat_check(self, bank_size, memory, row_size = 1, first_col = 1):
         if not memory.trace_valid:
             print('No trace has been generated yet')
             return
 
-        trace_repeat_count = 0
+        return self.trace_repeat_check(bank_size, memory.trace, row_size, first_col)
 
-        for index in range(1, memory.trace_matrix.shape[0]):
-
-            previous_cycle = memory.trace_matrix[max(index-bank_size, 0):index, 1:] - (np.abs(memory.trace_matrix[max(index-bank_size, 0):index, 1:]) == 1) * 2 
-            current_cycle = memory.trace_matrix[index, 1:] - (np.abs(memory.trace_matrix[index, 1:]) == 1) * 2
-
-            trace_repeat_count += self.repeat_check_each_trace(previous_cycle, current_cycle, row_size)
-
-        return trace_repeat_count
-
+    # Function for SRAM
     def sram_repeat_check(self,  bank_size, memory, row_size = 1):
-        #if not memory.trace_valid:
-        #    print('No trace has been generated yet')
-        #    return
-
-        trace_repeat_count = 0
-
-        for index in range(1, memory.shape[0]):
-
-            previous_cycle = memory[max(index-bank_size, 0):index, 1:] - (np.abs(memory[max(index-bank_size, 0):index, 1:]) == 1) * 2 
-            current_cycle = memory[index, 1:] - (np.abs(memory[index, 1:]) == 1) * 2
-
-            trace_repeat_count += self.repeat_check_each_trace(previous_cycle, current_cycle, row_size)
-
-        return trace_repeat_count
+        return self.trace_repeat_check(bank_size, memory, row_size)

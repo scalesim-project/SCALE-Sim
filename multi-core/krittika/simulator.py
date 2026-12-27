@@ -118,7 +118,6 @@ class Simulator:
                                              topoutil_obj=self.workload_obj,
                                              layoututil_obj=layouts(),
                                              layer_id=layer_id)
-                this_layer_op_mat_obj.create_operand_matrices()
 
                 this_layer_sim = SingleLayerSim()
                 this_layer_sim.set_params(config_obj=self.config_obj,
@@ -127,6 +126,7 @@ class Simulator:
                                       layer_id=layer_id,
                                       log_top_path=self.top_path,
                                       verbosity=self.verbose)
+                this_layer_sim.set_trace_output(self.trace_gen_flag)
                 this_layer_sim.run()
                 self.single_layer_objects_list += [this_layer_sim]
 
