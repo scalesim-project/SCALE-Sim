@@ -210,9 +210,13 @@ def test_memory_does_not_grow_with_the_layer(tmp_path, monkeypatch, save_traces,
 
 @pytest.mark.parametrize("mode", ["CALC", "USER"])
 def test_traces_are_written_while_the_layer_runs(tmp_path, monkeypatch, mode):
-    """Each window finds the SRAM traces of the windows before it in the files."""
+    """Each window finds the SRAM traces of the windows before it in the files.
+
+    A file object keeps its last rows in a buffer, of 128 kB since Python 3.14. The trace has to
+    be much larger than that.
+    """
     use_small_windows(monkeypatch, 2 ** 11)
-    case = large_case(tmp_path, f"dump-{mode}", 40, 1, mode)
+    case = large_case(tmp_path, f"dump-{mode}", 64, 1, mode)
     traces = tmp_path / case.name / "outputs" / case.name / "layer0"
     sizes = []
     windows = demand_module.demand_stream.windows
