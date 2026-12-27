@@ -37,6 +37,6 @@ Larger SRAMs still raise peak memory (Figure 2). The 512³ GEMM with 8 MB per SR
 - **Coverage.** Tests exclude sparsity, custom layouts, Ramulator, Accelergy and multi-core simulation. Sparsity and custom layouts can retain full-layer matrices.
 - **Scripts.** Dense demands can be rebuilt and saved traces reloaded. Unsaved traces are lost. Direct `single_layer_sim` calls retain traces unless configured with `set_trace_output(path)` to write them or `set_trace_output(None)` to discard them.
 - **Disk.** Writing traces still takes time. Disk usage is unchanged (20.5 GB for the #69 convolution). Accelergy writes temporary traces when saving is off. Interruptions can leave partial files.
-- **Timing.** One VM ran up to three simulations concurrently. Most measurements (252 of 394, including all long runs) used one run. Others used three-run medians. Avoid ranking speed-ups less than a factor of 1.5 apart.
+- **Timing.** Runs used a virtual machine with four Intel Xeon cores at 2.1 GHz, 16 GB of memory, Python 3.13 and NumPy 2.5. Up to three simulations ran concurrently. Most measurements (252 of 394, including all long runs) used one run. Others used three-run medians. Avoid ranking speed-ups less than a factor of 1.5 apart.
 
 [Measurements](documentation/resources/memory_analysis/memory_analysis_data.csv) include whole-process CPU time and peak resident memory. Memory uses 2²⁰ bytes per MB and 1,000 MB per GB. Trace sizes are decimal.
