@@ -66,7 +66,7 @@ def test_ramulator_flow(tmp_path):
     python = sys.executable
 
     run([python, "-m", "scalesim.scale", "-c", "ideal.cfg", "-t", str(topology),
-         "-p", "./results/"], tmp_path, env, "SCALE-Sim with ideal DRAM")
+         "-p", "./results/", "-s", "Y"], tmp_path, env, "SCALE-Sim with ideal DRAM")
     run([python, str(REPO / "scripts/dram_sim.py"), "-run_name", "dramflow"], tmp_path, env,
         "scripts/dram_sim.py (Ramulator)")
     stats = sorted(p.name for p in (tmp_path / "results").glob("DDR4_*.stats"))

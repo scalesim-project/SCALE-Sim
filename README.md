@@ -15,7 +15,7 @@ SCALE-Sim v2 includes following features:
 2. Analytical compute cycles validated by RTL simulation
 3. Separate double-buffered memory modeling for Input, Filter and Output matrices
 4. Multi-Fidelity: Bandwidth calculation mode (CALC) and Stall cycle calculation/Use user bandwidth mode (USER)
-5. Save cycle-accurate SRAM and DRAM traces for separately for Input, Filter and Output
+5. Optionally save cycle-accurate SRAM and DRAM traces separately for Input, Filter and Output
 
 ![scalesim overview](https://github.com/scalesim-project/scale-sim-v2/blob/doc/anand/readme/documentation/resources/scalesim-overview.png "scalesim overview")
 
@@ -58,6 +58,10 @@ After installing SCALE-Sim, it can be run by using the ```scalesim.scale``` and 
 
 ```$ python3 -m scalesim.scale -c <path_to_config_file> -t <path_to_topology_file> -p <path_to_output_log_dir>```
 
+SCALE-Sim writes only the reports by default, so add `-s Y` to save the SRAM and DRAM traces as well.
+
+```$ python3 -m scalesim.scale -c <path_to_config_file> -t <path_to_topology_file> -p <path_to_output_log_dir> -s Y```
+
 ### *Running from source*
 
 The above method uses the installed package for running the simulator.
@@ -93,17 +97,17 @@ The detailed documentation for the config file could be found **here (TBD)**
 
 ### Topology file
 
-The topology file is a *CSV* file which decribes the layers of the workload topology. The layers are typically described as convolution layer parameters as shown in the example below.
-
-![sample topo](https://github.com/scalesim-project/scale-sim-v2/blob/main/documentation/resources/topo-file-example.png "sample topo")
-
-For other layer types, SCALE-Sim also accepts the workload desciption in M, N, K format of the equivalent GEMM operation as shown in the example below.
+The topology file is a *CSV* file that describes the layers of the workload. By default, SCALE-Sim reads each layer as a GEMM operation with dimensions M, N, K, as shown below.
 
 ![sample mnk topo](https://github.com/scalesim-project/scale-sim-v2/blob/doc/anand/readme/documentation/resources/topo-mnk-file-example.png "sample mnk topo")
 
-The tool however expects the inputs to be in the convolution format by default. When using the mnk format for input, please specify using the  ```-i gemm``` switch, as shown in the example below.
+SCALE-Sim also accepts convolution layers. Each row has at least 8 values, including the layer name.
 
-```$ python3 <scale sim repo root>/scalesim/scale.py -c <path_to_config_file> -t <path_to_mnk_topology_file> -i gemm```
+![sample topo](https://github.com/scalesim-project/scale-sim-v2/blob/main/documentation/resources/topo-file-example.png "sample topo")
+
+If any row has more than 6 values, SCALE-Sim reads the file as convolutions. Neither format requires `-i`. Use `-i gemm` or `-i conv` to override the input type.
+
+Without `-t`, SCALE-Sim simulates the single GEMM layer in `topologies/GEMM_mnk/test_mnk_input.csv`.
 
 ### Simulating a PyTorch model
 
@@ -151,7 +155,7 @@ See [scalesim/torch_to_topo.py](scalesim/torch_to_topo.py) for details. For mode
 Here is an example output dumped to stdout when running Yolo Tiny (whose configuration is in yolo_tiny.csv):
 ![screen_out](https://github.com/scalesim-project/scale-sim-v2/blob/doc/anand/readme/documentation/resources/output.png "std_out")
 
-Also, the simulator generates read write traces and summary logs at ```<run_dir>/../scalesim_outputs/```. The user can also provide a custom location using ```-p <custom_output_directory>``` when using `scalesim.py` file.
+The simulator always writes summary logs to `./results/<run_name>/`. Use `-p <custom_output_directory>` to specify a different output directory.
 There are four summary logs:
 
 * COMPUTE_REPORT.csv: Layer wise logs for compute cycles, stalls, utilization percentages etc. `Total Cycles` now gives the number of cycles for the layer. In 3.0.0 it gave the index of the last cycle, one less than the cycle count.
@@ -159,7 +163,9 @@ There are four summary logs:
 * DETAILED_ACCESS_REPORT.csv: Layer wise information about number of accesses and access cycles for each operand for SRAM and DRAM.
 * TIME_REPORT.csv: Layer wise time estimations in microseconds, calculated using the configured linear model (TPUv4 or TPUv6e) based on compute cycles and spatiotemporal dimensions.
 
-In addition cycle accurate SRAM/DRAM access logs are also dumped and could be accesses at ```<outputs_dir>/<run_name>/``` eg `<run_dir>/../scalesim_outputs/<run_name>`
+With `-s Y`, SCALE-Sim also writes cycle-accurate SRAM and DRAM traces to `<outputs_dir>/<run_name>/layer<N>/`, for example `./results/<run_name>/layer0/`.
+
+Without trace saving, the run ends with `Traces were not saved. Use -s Y to save them.` Trace files from earlier runs in the same output directory are left in place.
 
 ## Advanced Features
 

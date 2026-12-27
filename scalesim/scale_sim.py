@@ -6,7 +6,7 @@ and reports.
 import os
 import sys
 from scalesim.scale_config import scale_config
-from scalesim.topology_utils import topologies
+from scalesim.topology_utils import topologies, is_gemm_topology
 from scalesim.layout_utils import layouts
 from scalesim.simulator import simulator
 
@@ -18,15 +18,21 @@ class scalesim:
     """
     #
     def __init__(self,
-                 save_disk_space=False,
+                 save_disk_space=True,
                  verbose=True,
                  config='',
                  topology='',
                  layout='',
-                 input_type_gemm=False,
+                 input_type_gemm=None,
                  bypass_compute=False):
         """
         __init__ method
+
+        save_disk_space: if False, the SRAM and DRAM traces of every layer are written to the
+        output folder. They can take many GB, so they are not saved by default.
+
+        input_type_gemm: True for a topology file with GEMM layers (M, N, K), False for one with
+        convolutions. By default, the type is recognized from the file.
 
         bypass_compute: if True, skip the cycle-accurate systolic-array
         simulation and compute each layer's cycles from the closed-form
@@ -114,10 +120,13 @@ class scalesim:
             self.config.set_layout_file(self.layout_file)
 
         # Parse the topology
-        self.topo.load_arrays(topofile=self.topology_file, mnk_inputs=self.read_gemm_inputs)
+        gemm_inputs = self.read_gemm_inputs
+        if gemm_inputs is None:
+            gemm_inputs = is_gemm_topology(self.topology_file)
+        self.topo.load_arrays(topofile=self.topology_file, mnk_inputs=gemm_inputs)
         if self.layout_file != '' and os.path.exists(self.layout_file):
             self.layout.load_arrays(layoutfile=self.layout_file,
-                                    mnk_inputs=self.read_gemm_inputs)
+                                    mnk_inputs=gemm_inputs)
 
         # With a custom layout, layer i of the topology uses row i of the layout file
         if custom_layout:

@@ -37,28 +37,48 @@ def missing_reports(out_dir):
 @pytest.mark.parametrize("launcher", [["-m", "scalesim.scale"], ["scale.py"],
                                       ["scalesim/scale.py"]],
                          ids=["module", "root-script", "package-script"])
-@pytest.mark.parametrize("topology, extra_args", [
-    ("test/data/conv_small.csv", []),
-    ("test/data/gemm_small.csv", ["-i", "gemm"]),
-], ids=["conv", "gemm"])
-def test_command_line_run(tmp_path, launcher, topology, extra_args):
-    """python3 -m scalesim.scale, python3 scale.py and python3 scalesim/scale.py all work."""
-    command = [sys.executable, *launcher, "-c", str(write_config(tmp_path)),
-               "-t", str(harness.REPO_ROOT / topology), "-p", str(tmp_path / "out"), *extra_args]
-    completed = run(command, harness.REPO_ROOT)
-    assert "SCALE SIM Run Complete" in completed.stdout
-    assert not missing_reports(tmp_path / "out"), "reports not written"
-    assert (tmp_path / "out" / "cli" / "layer0" / "IFMAP_SRAM_TRACE.csv").is_file()
+@pytest.mark.parametrize("input_type", ["conv", "gemm"])
+def test_command_line_run(tmp_path, launcher, input_type):
+    """python3 -m scalesim.scale, python3 scale.py and python3 scalesim/scale.py all work.
+
+    Without -i, the input type is recognized: the reports are those of a run with -i.
+    """
+    outputs = []
+    for name, extra_args in (("auto", []), ("given", ["-i", input_type])):
+        command = [sys.executable, *launcher, "-c", str(write_config(tmp_path)),
+                   "-t", str(harness.REPO_ROOT / f"test/data/{input_type}_small.csv"),
+                   "-p", str(tmp_path / name), *extra_args]
+        completed = run(command, harness.REPO_ROOT)
+        assert "SCALE SIM Run Complete" in completed.stdout
+        assert not missing_reports(tmp_path / name), "reports not written"
+        outputs.append([(tmp_path / name / "cli" / report).read_bytes()
+                        for report in harness.REPORT_NAMES])
+    assert outputs[0] == outputs[1]
 
 
-def test_save_trace_flag_off_writes_no_traces(tmp_path):
-    """-s N writes the reports but no layer trace folders."""
+@pytest.mark.parametrize("extra_args, saved", [([], False), (["-s", "N"], False),
+                                               (["-s", "Y"], True), (["-s", "y"], True)],
+                         ids=["default", "N", "Y", "y"])
+def test_traces_are_saved_only_on_request(tmp_path, extra_args, saved):
+    """The layer trace folders are written with -s Y only; the reports always."""
     command = [sys.executable, "-m", "scalesim.scale", "-c", str(write_config(tmp_path)),
-               "-t", str(harness.REPO_ROOT / "test/data/gemm_small.csv"), "-i", "gemm",
-               "-p", str(tmp_path / "out"), "-s", "N"]
-    run(command, harness.REPO_ROOT)
+               "-t", str(harness.REPO_ROOT / "test/data/gemm_small.csv"),
+               "-p", str(tmp_path / "out"), *extra_args]
+    completed = run(command, harness.REPO_ROOT)
     assert not missing_reports(tmp_path / "out")
-    assert not harness.layer_dirs(tmp_path / "out" / "cli")
+    assert bool(harness.layer_dirs(tmp_path / "out" / "cli")) == saved
+    assert ("Traces were not saved" in completed.stdout) != saved
+    if saved:
+        assert (tmp_path / "out" / "cli" / "layer0" / "IFMAP_SRAM_TRACE.csv").is_file()
+
+
+def test_run_without_a_topology_file(tmp_path):
+    """The default topology is a GEMM file with one layer."""
+    command = [sys.executable, "-m", "scalesim.scale", "-c", str(write_config(tmp_path)),
+               "-p", str(tmp_path / "out")]
+    completed = run(command, harness.REPO_ROOT)
+    assert "topologies/GEMM_mnk/" in completed.stdout
+    assert len((tmp_path / "out/cli/COMPUTE_REPORT.csv").read_text().splitlines()) == 2
 
 
 # Runs a script the way "python3 <script>" does, in an interpreter where the installed
