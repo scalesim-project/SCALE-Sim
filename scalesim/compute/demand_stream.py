@@ -16,6 +16,7 @@ has to exist as a whole:
   channel after the other.
 """
 
+import math
 from array import array
 from bisect import bisect_right
 from collections import OrderedDict
@@ -345,95 +346,144 @@ class cycle_counts:
 
 class prefetch_order:
     """
-    The addresses of an operand in the order in which they are prefetched. The folds of the operand
-    are stacked on top of each other, with rows filled up to 'width' by null requests (-1). This
-    matrix is read either row by row, or along its diagonals: for each diagonal from the bottom
-    left entry to the top right one. The diagonals account for temporal locality when there is a
-    skew in demand (issues #15 and #16).
+    The addresses of an operand in the order in which they are prefetched. This is the order in
+    which the folds use them (see demand_fold): one fold after the other, and in each fold
+
+    - row by row, from the last row to the first one if 'flip' is set, or
+    - along the diagonals if 'diagonal' is set: for each diagonal from the bottom left entry to the
+      top right one. This is the order of a demand with a skew (issues #15 and #16).
+
+    In each fold, null requests (-1) fill the rows up to 'width'.
     """
     # Number of parts of the list that are kept, because they are read more than once
     MAX_CACHED_PARTS = 4
 
     #
-    def __init__(self, blocks, width, diagonal):
+    def __init__(self, blocks, width, diagonal, flip=False, repeats=1):
         """
-        'blocks' are the parts of the operand matrix that belong to each fold.
+        'blocks' are the parts of the operand matrix that belong to each fold. 'repeats' is the
+        number of times that each of them is used in a row, if it is more than one (see
+        for_buffer).
         """
         self.width = width
         self.diagonal = diagonal
+        self.repeats = repeats
         self.folds = fold_list()
-        self.fold_starts = array('q')       # first row of each fold in the stacked matrix
+        self.fold_starts = array('q')       # index of the first address of each fold in the list
         self.num_rows = 0
         for block in blocks:
-            fold = demand_fold(block, width)
-            self.folds.append(fold)
-            self.fold_starts.append(self.num_rows)
-            self.num_rows += fold.num_rows
-        self.size = self.num_rows * width
+            self.append(demand_fold(block, width, skew=diagonal, flip=flip))
         self._part_size = WINDOW_ELEMS
         self._cache = OrderedDict()
 
     #
-    def _stacked_rows(self, start, stop):
+    def append(self, fold):
         """
-        Method to get rows start to stop - 1 of the stacked folds. Rows outside of it are filled
-        with -1.
+        Method to add a fold at the end of the list.
         """
-        out = np.full((stop - start, self.width), -1, dtype=np.int64)
-        row = max(start, 0)
-        while row < min(stop, self.num_rows):
-            fold_id = bisect_right(self.fold_starts, row) - 1
-            fold, fold_start = self.folds[fold_id], self.fold_starts[fold_id]
-            end = min(stop, fold_start + fold.num_rows)
-            out[row - start:end - start] = fold.rows(row - fold_start, end - fold_start)
-            row = end
-        return out
+        self.folds.append(fold)
+        self.fold_starts.append(self.size)
+        self.num_rows += fold.block.shape[0]
 
     #
-    def _entries_before_diagonal(self, diag):
+    @property
+    def size(self):
         """
-        Method to get the number of matrix entries on the diagonals before this one.
+        Number of addresses in the list.
         """
-        short, long = sorted((self.num_rows, self.width))
+        return self.num_rows * self.width
+
+    #
+    def for_buffer(self, active_words, prefetch_words):
+        """
+        Method to get the prefetch order for a buffer that holds 'active_words' addresses and
+        replaces 'prefetch_words' of them at a time. A fold that is used several times in a row is
+        fetched once if the buffer holds all of it at one time. Otherwise it has to be fetched
+        again.
+        """
+        if self.repeats == 1:
+            return self
+
+        order = prefetch_order((), self.width, self.diagonal)
+        start = 0       # Null requests do not take any space in the buffer
+        for fold in self.folds:
+            words = fold.block.shape[0] * fold.block.shape[1]
+            # The buffer moves on until it has the last address of the fold. Is the first one still
+            # in it?
+            moves = max(0, math.ceil((start + words - active_words) / prefetch_words))
+            if words > active_words:
+                times = self.repeats
+            elif moves * prefetch_words > start:
+                times = min(2, self.repeats)    # After the first use, the rest of it and the
+                                                # start of the second copy are in the buffer
+            else:
+                times = 1
+            for _ in range(times):
+                order.append(fold)
+            start += times * words
+        return order
+
+    #
+    @staticmethod
+    def _entries_before_diagonal(diag, rows, cols):
+        """
+        Method to get the number of entries on the diagonals of a matrix before this one.
+        """
+        short, long = sorted((rows, cols))
         if diag <= short:
             return diag * (diag + 1) // 2
         if diag <= long:
             return short * (short + 1) // 2 + (diag - short) * short
-        left = self.num_rows + self.width - 1 - diag
-        return self.size - left * (left + 1) // 2
+        left = rows + cols - 1 - diag
+        return rows * cols - left * (left + 1) // 2
 
     #
-    def _diagonal_of(self, idx):
+    def _diagonal_of(self, idx, rows):
         """
-        Method to get the diagonal that has the entry at index idx of the list.
+        Method to get the diagonal that has entry idx of a fold with this number of rows.
         """
-        low, high = 0, self.num_rows + self.width - 1
+        low, high = 0, rows + self.width - 1
         while high - low > 1:
             middle = (low + high) // 2
-            if self._entries_before_diagonal(middle) <= idx:
+            if self._entries_before_diagonal(middle, rows, self.width) <= idx:
                 low = middle
             else:
                 high = middle
         return low
 
     #
+    def _fold_addresses(self, fold, start, stop):
+        """
+        Method to compute the addresses at indices start to stop - 1 of one fold.
+        """
+        if not self.diagonal:
+            first = start // self.width
+            rows = fold.rows(first, (stop - 1) // self.width + 1)
+            return rows.reshape(-1)[start - first * self.width:stop - first * self.width]
+
+        # A diagonal of the block is a row of its demand, read from left to right
+        num_rows = fold.block.shape[0]
+        first, last = self._diagonal_of(start, num_rows), self._diagonal_of(stop - 1, num_rows)
+        row_ids = np.arange(first, last + 1)[:, np.newaxis] - np.arange(self.width)
+        addresses = fold.rows(first, last + 1)[(row_ids >= 0) & (row_ids < num_rows)]
+        offset = self._entries_before_diagonal(first, num_rows, self.width)
+        return addresses[start - offset:stop - offset]
+
+    #
     def _compute(self, start, stop):
         """
         Method to compute the addresses at indices start to stop - 1.
         """
-        if not self.diagonal:
-            first = start // self.width
-            rows = self._stacked_rows(first, (stop - 1) // self.width + 1)
-            return rows.reshape(-1)[start - first * self.width:stop - first * self.width]
-
-        # A diagonal of the stacked matrix is a row of the skewed one, read from left to right
-        first, last = self._diagonal_of(start), self._diagonal_of(stop - 1)
-        lead = self.width - 1
-        skewed = _skew(self._stacked_rows(first - lead, last + 1), lead)
-        row_ids = np.arange(first, last + 1)[:, np.newaxis] - np.arange(self.width)
-        addresses = skewed[(row_ids >= 0) & (row_ids < self.num_rows)]
-        offset = self._entries_before_diagonal(first)
-        return addresses[start - offset:stop - offset]
+        parts = []
+        fold_id = bisect_right(self.fold_starts, start) - 1
+        while start < stop:
+            fold, fold_start = self.folds[fold_id], self.fold_starts[fold_id]
+            end = min(stop, fold_start + fold.block.shape[0] * self.width)
+            if end > start:
+                parts.append(self._fold_addresses(fold, start - fold_start, end - fold_start))
+            start = end
+            fold_id += 1
+        return np.concatenate(parts)
 
     #
     def read(self, start, stop):
@@ -477,11 +527,95 @@ class array_order:
         self.size = self._elems.size
 
     #
+    def for_buffer(self, active_words, prefetch_words):  # pylint: disable=unused-argument
+        """
+        Method to get the prefetch order for a buffer of this size: always the given one.
+        """
+        return self
+
+    #
     def read(self, start, stop):
         """
         Method to get the addresses at indices start to stop - 1.
         """
         return self._elems[start:stop]
+
+    #
+    def matrix(self):
+        """
+        Method to get all the addresses as a prefetch matrix.
+        """
+        return self.read(0, self.size).reshape((1, -1))
+
+
+class shared_use_order(array_order):
+    """
+    The prefetch order of an operand of which every address is used in several consecutive cycles,
+    like the IFMAP with row-wise sparsity.
+    """
+    #
+    def __init__(self, matrix, cycles, num_uses, passes):
+        """
+        'cycles' has the cycle in which each address in 'matrix' is used first, in increasing
+        order. It is used in 'num_uses' cycles. The layer goes through the whole operand 'passes'
+        times.
+        """
+        super().__init__(matrix)
+        self._cycles = np.asarray(cycles).reshape(-1)
+        self._num_uses = num_uses
+        self._passes = passes
+
+    #
+    def for_buffer(self, active_words, prefetch_words):  # pylint: disable=unused-argument
+        """
+        Method to get the prefetch order for a buffer that holds 'active_words' addresses. When the
+        buffer moves on, the addresses that are still in use are fetched again.
+        """
+        used = self._elems != -1        # Null requests do not take any space in the buffer
+        addresses, cycles = self._elems[used], self._cycles[used]
+        if addresses.size <= active_words:
+            return self
+
+        # Positions count the addresses of all passes, one pass after the other
+        end = addresses.size * self._passes
+        cycles_per_pass = int(cycles[-1]) + self._num_uses
+        starts = [0]
+        while starts[-1] + active_words < end:
+            pass_id, idx = divmod(starts[-1] + active_words, addresses.size)
+            # The addresses with a first use in this cycle or later are still in use when the
+            # buffer moves on
+            cycle = pass_id * cycles_per_pass + int(cycles[idx]) - self._num_uses + 1
+            pass_id, cycle = divmod(max(0, cycle), cycles_per_pass)
+            in_use = pass_id * addresses.size + int(np.searchsorted(cycles, cycle))
+            starts.append(in_use if in_use > starts[-1] else starts[-1] + active_words)
+        return overlapping_order(addresses, starts, active_words, end)
+
+
+class overlapping_order(array_order):
+    """
+    The prefetch order of an operand that is used in several passes, in parts of the same size that
+    can overlap.
+    """
+    #
+    def __init__(self, matrix, starts, part_size, end):
+        """
+        'matrix' has the addresses of one pass. 'starts' are the positions where the parts start,
+        and 'end' is the position where the last pass ends. Positions count the addresses of all
+        passes, one pass after the other.
+        """
+        super().__init__(matrix)
+        self._starts = np.asarray(starts, dtype=np.int64)
+        self._part_size = part_size
+        self.size = (len(starts) - 1) * part_size + end - starts[-1]
+
+    #
+    def read(self, start, stop):
+        """
+        Method to get the addresses at indices start to stop - 1.
+        """
+        indices = np.arange(start, min(stop, self.size))
+        positions = self._starts[indices // self._part_size] + indices % self._part_size
+        return self._elems[positions % self._elems.size]
 
 
 def _shift(addresses, distance):
@@ -552,6 +686,14 @@ class group_order:
         Method to get the prefetch order of another group.
         """
         return group_order(self.order, self.address_step, self.first_group, group)
+
+    #
+    def for_buffer(self, active_words, prefetch_words):
+        """
+        Method to get the prefetch order for a buffer of this size (see 'prefetch_order').
+        """
+        return group_order(self.order.for_buffer(active_words, prefetch_words),
+                           self.address_step, self.first_group, self.group)
 
     #
     def read(self, start, stop):

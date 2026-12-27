@@ -179,7 +179,8 @@ class systolic_compute_os:
         folds = (self.filter_op_mat[:, fc * self.arr_col: (fc + 1) * self.arr_col]
                  for fc in range(self.col_fold))
 
-        return prefetch_order(folds, self.arr_col, diagonal=True)
+        # All the row folds use the same part of the filter, one after the other
+        return prefetch_order(folds, self.arr_col, diagonal=True, repeats=self.row_fold)
 
     #
     def create_demand_matrices(self):

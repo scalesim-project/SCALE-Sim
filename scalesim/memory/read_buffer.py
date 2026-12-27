@@ -170,7 +170,9 @@ class read_buffer:
         Method to set the addresses to prefetch from the DRAM, in this order. This is a
         'prefetch_order' or an 'array_order'.
         """
-        self.fetch_order = fetch_order
+        elems_per_line, active_lines, prefetch_lines = self._line_numbers()
+        self.fetch_order = fetch_order.for_buffer(active_lines * elems_per_line,
+                                                  prefetch_lines * elems_per_line)
 
         # Once the fetch order is set, populate the data structure for faster lookups and
         # servicing
@@ -198,6 +200,19 @@ class read_buffer:
         return np.concatenate((addresses, np.full(missing, -1, dtype=addresses.dtype)))
 
     #
+    def _line_numbers(self):
+        """
+        Method to get the number of addresses in a line, and the maximum number of lines that are
+        in the active buffer and in the prefetch buffer.
+        """
+        elems_per_set = math.ceil(self.total_size_elems / 100)
+        if self.enable_layout_evaluation:
+            elems_per_set = self.sram_bandwidth
+
+        return elems_per_set, int(math.ceil(self.active_buf_size / elems_per_set)), \
+               int(math.ceil(self.prefetch_buf_size / elems_per_set))
+
+    #
     def prepare_hashed_buffer(self):
         # layout modeling: hashed_buffer is being modified to serve as on-chip buffer.
         """
@@ -205,9 +220,7 @@ class read_buffer:
         of addresses; null requests (-1) do not count. Only the start of each line is stored here:
         the contents of a line are looked up when it enters the active buffer.
         """
-        elems_per_set = math.ceil(self.total_size_elems / 100)
-        if self.enable_layout_evaluation:
-            elems_per_set = self.sram_bandwidth
+        elems_per_set, max_num_active_buf_lines, max_num_prefetch_buf_lines = self._line_numbers()
 
         line_starts = [np.zeros(1, dtype=np.int64)]
         num_seen = 0
@@ -221,9 +234,6 @@ class read_buffer:
         # The addresses after the last full line are a line as well, even if there are none
         self.line_starts = np.concatenate(line_starts)
         num_lines = self.line_starts.size
-
-        max_num_active_buf_lines = int(math.ceil(self.active_buf_size / elems_per_set))
-        max_num_prefetch_buf_lines = int(math.ceil(self.prefetch_buf_size / elems_per_set))
 
         if num_lines > max_num_active_buf_lines:
             self.num_active_buf_lines = max_num_active_buf_lines

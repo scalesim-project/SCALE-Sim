@@ -527,11 +527,14 @@ def test_sram_size_and_user_bandwidth_are_used(tmp_path):
     USER mode used to stop with an AttributeError, and the SRAM sizes in the config file
     were read but not stored, so every run used 1 kB buffers.
     """
+    operands = ("ifmap", "filter", "ofmap")
     user = [cores(1), ("INTERFACE", "bandwidth mode", "USER")]
-    sizes = "per core {} sram size kb"
-    small = [("MEMORY", sizes.format(operand), 1) for operand in ("ifmap", "filter", "ofmap")]
-    tight = run_multicore(tmp_path / "small", user + small, partition(1, 1))["COMPUTE_REPORT"]
-    roomy = run_multicore(tmp_path / "base", user, partition(1, 1))["COMPUTE_REPORT"]
+    user += [("INTERFACE", f"per core user {operand} buf interface bw (words/cycle)", 4)
+             for operand in operands]
+    tight, roomy = (run_multicore(tmp_path / f"{size}kB", user
+                                  + [("MEMORY", f"per core {operand} sram size kb", size)
+                                     for operand in operands], partition(1, 1))["COMPUTE_REPORT"]
+                    for size in (1, 16))
     assert tight[0]["Stall Cycles"] > 0
     assert roomy[0]["Stall Cycles"] == 0
     assert tight[0]["Total Cycles"] > roomy[0]["Total Cycles"]

@@ -159,12 +159,14 @@ class systolic_compute_is:
         assert not self.operands_released_flag, \
                'The operand matrices of this layer have been released'
 
-        folds = (self.ifmap_op_mat_trans[:, fc * self.arr_col: (fc + 1) * self.arr_col]
-                 for fc in range(self.col_fold))
+        folds = (self.ifmap_op_mat_trans[fr * self.arr_row: (fr + 1) * self.arr_row,
+                                         fc * self.arr_col: (fc + 1) * self.arr_col]
+                 for fc in range(self.col_fold) for fr in range(self.row_fold))
 
         # If there is under utilization, null requests fill the rest of the array columns
         # Note: ISSUE #15: no skewing happens in the IFMAP for IS so this issue does not apply.
-        return prefetch_order(folds, self.arr_col, diagonal=False)
+        # The rows of a fold are used in reverse order (see describe_ifmap_demand)
+        return prefetch_order(folds, self.arr_col, diagonal=False, flip=True)
 
     #
     def get_filter_prefetch_order(self):
