@@ -5,7 +5,7 @@ Double buffer read memory implementation
 import math
 import numpy as np
 
-from scalesim.compute.demand_stream import array_order, order_windows
+from scalesim.compute.demand_stream import array_order, group_order, order_windows
 from scalesim.memory.read_port import read_port
 from scalesim.memory.trace_store import trace_store
 
@@ -491,6 +491,26 @@ class read_buffer:
         self.load_active_buffer()
 
         return (self.last_prefetch_cycle - cycles_arr[-1][0] - 1)   
+
+    #
+    def start_group(self, group, cycle):
+        """
+        Method to go on with the addresses of the next group of the layer in this cycle: the next
+        channel of a depth-wise convolution. The buffer is filled with the first of them before,
+        as soon as the DRAM interface is free. It returns the number of cycles to wait for them.
+        """
+        if not isinstance(self.fetch_order, group_order):
+            return 0    # A custom layout has one order for the whole layer
+
+        # The lines stay the same: only the addresses in them are different
+        self.fetch_order = self.fetch_order.of_group(group)
+        num_requests = math.ceil(min(self.active_buf_size, self.fetch_order.size)
+                                 / self.req_gen_bandwidth)
+        earliest = self.last_prefetch_cycle + 1 + num_requests + self.backing_buffer.get_latency()
+        self.prefetch_active_buffer(start_cycle=max(cycle, earliest))
+
+        return max(0, int(self.last_prefetch_cycle - (cycle + self.hit_latency)))
+
     #
     def new_prefetch(self):
         """

@@ -31,8 +31,8 @@ with the @ operator.
 - A matrix multiplication A (M x K) times B (K x N) is a 1x1 convolution too: M IFMAP
   rows, K channels, N filters. A batched multiplication is one row per matrix pair, so
   attention is one pair of rows per head.
-- A depthwise convolution uses SCALE-Sim's "DP" naming: SCALE-Sim simulates it as one
-  layer per channel. Other grouped convolutions are written as one row per group.
+- A depthwise convolution uses SCALE-Sim's "DP" naming: SCALE-Sim simulates its channels
+  one after the other, as one layer. Other grouped convolutions are written as one row per group.
 - A row is named after the torch.nn module it runs in. An operation that a module calls
   as a function gets the module's name followed by the operation, e.g. "block.matmul".
 

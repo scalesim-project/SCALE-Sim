@@ -32,6 +32,7 @@ class operand_matrix(object):
         self.ifmap_rows, self.ifmap_cols = 1, 1
         self.filter_rows, self.filter_cols = 1, 1
         self.num_input_channels, self.num_filters = 1, 1
+        self.num_groups, self.channels_per_group = 1, 1
         self.row_stride, self.col_stride = 1, 1
         self.sparsity_ratio_N, self.sparsity_ratio_M = 1, 1
         self.batch_size = 1
@@ -88,6 +89,11 @@ class operand_matrix(object):
         self.filter_rows, self.filter_cols = self.topoutil.get_layer_filter_dims(self.layer_id)
         self.num_input_channels = self.topoutil.get_layer_num_channels(self.layer_id)
         self.num_filters = self.topoutil.get_layer_num_filters(self.layer_id)
+        # A depth-wise convolution has one group per channel, any other layer has one group. The
+        # operand matrices are those of the first group (see get_group_address_steps)
+        if hasattr(self.topoutil, 'get_layer_num_groups'):      # not in the multi-core simulator
+            self.num_groups = self.topoutil.get_layer_num_groups(self.layer_id)
+        self.channels_per_group = self.num_input_channels // self.num_groups
         self.row_stride, self.col_stride = self.topoutil.get_layer_strides(self.layer_id)
         self.sparsity_ratio_N, self.sparsity_ratio_M = \
             self.topoutil.get_layer_sparsity_ratio(self.layer_id)
@@ -168,6 +174,15 @@ class operand_matrix(object):
                address_matrix(self.calc_filter_elem_addr, window, filters), \
                address_matrix(self.calc_ofmap_elem_addr, ofmap_px, filters)
 
+    #
+    def get_group_address_steps(self):
+        """
+        Method to get the distance between the IFMAP, filter and OFMAP addresses of a group and
+        those of the next one. Apart from that, the operand matrices of all groups are the same.
+        """
+        return self.channels_per_group, int(self.conv_window_size) * self.num_filters, \
+               self.num_filters
+
     # top level function to create the operand matrices
     def create_operand_matrices(self):
         """
@@ -240,8 +255,8 @@ class operand_matrix(object):
         i_row, i_col = ofmap_row * r_stride, ofmap_col * c_stride
         window_addr = (i_row * ifmap_cols + i_col) * channel
 
-        c_row, k = np.divmod(j, filter_col * channel)
-        c_col, c_ch = np.divmod(k, channel)
+        c_row, k = np.divmod(j, filter_col * self.channels_per_group)
+        c_col, c_ch = np.divmod(k, self.channels_per_group)
 
         valid_indices = np.logical_and(c_row + i_row < ifmap_rows, c_col + i_col < ifmap_cols)
         internal_address = (c_row * ifmap_cols + c_col) * channel + c_ch
@@ -276,7 +291,7 @@ class operand_matrix(object):
         Method to calculate the address of an OFMAP element.
         """
         offset = self.ofmap_offset
-        num_filt = self.num_filters
+        num_filt = self.num_filters * self.num_groups
         internal_address = num_filt * i + j
         ofmap_px_addr = internal_address + offset
         return ofmap_px_addr
@@ -402,7 +417,7 @@ class operand_matrix(object):
         offset = self.filter_offset
         filter_row = self.filter_rows
         filter_col = self.filter_cols
-        channel = self.num_input_channels
+        channel = self.channels_per_group
         internal_address = j * filter_row * filter_col * channel + i
         filter_px_addr = internal_address + offset
         return filter_px_addr
@@ -600,14 +615,16 @@ class operand_matrix(object):
         # Sanity Checking
         assert np.prod(filter_intraline_factor) == int(self.config.get_filter_sram_bandwidth())
 
-        filter_overall_data = np.arange(self.filter_rows * self.filter_cols * self.num_input_channels * self.num_filters) + self.filter_offset
+        # The filters of all groups, and the channels of one filter
+        num_filters, num_channels = self.num_filters * self.num_groups, self.channels_per_group
+        filter_overall_data = np.arange(self.filter_rows * self.filter_cols * num_channels * num_filters) + self.filter_offset
         
         # Reshape each dimension of filter to be a different index.
-        filter_overall_data = filter_overall_data.reshape(self.num_filters, self.num_input_channels, self.filter_rows, self.filter_cols)
-        num_k_t = math.ceil(self.num_filters / filter_intraline_factor[0])
-        padding_k = num_k_t * filter_intraline_factor[0] - self.num_filters
-        num_c_t = math.ceil(self.num_input_channels / filter_intraline_factor[1])
-        padding_c = num_c_t * filter_intraline_factor[1] - self.num_input_channels
+        filter_overall_data = filter_overall_data.reshape(num_filters, num_channels, self.filter_rows, self.filter_cols)
+        num_k_t = math.ceil(num_filters / filter_intraline_factor[0])
+        padding_k = num_k_t * filter_intraline_factor[0] - num_filters
+        num_c_t = math.ceil(num_channels / filter_intraline_factor[1])
+        padding_c = num_c_t * filter_intraline_factor[1] - num_channels
         num_r_t = math.ceil(self.filter_rows / filter_intraline_factor[2])
         padding_r = num_r_t * filter_intraline_factor[2] - self.filter_rows
         num_s_t = math.ceil(self.filter_cols / filter_intraline_factor[3])

@@ -444,7 +444,7 @@ def topology_layers(case: SimCase) -> list[Layer]:
 
     Parsed here directly from the CSV (not through scalesim), following the same file
     rules: one header line, values separated by commas, each line ending with a comma,
-    and depth-wise layers (name contains "DP") split into one layer per channel.
+    and in depth-wise layers (name contains "DP") each filter covers a single channel.
     """
     layers = []
     with open(REPO_ROOT / case.topology, encoding="utf-8") as handle:
@@ -460,11 +460,9 @@ def topology_layers(case: SimCase) -> list[Layer]:
             continue
         ifmap_h, ifmap_w, filt_h, filt_w, channels, filters, stride = (int(v) for v in cells[1:8])
         ofmap_px = _ofmap_dim(ifmap_h, filt_h, stride) * _ofmap_dim(ifmap_w, filt_w, stride)
-        if "DP" in name:  # depth-wise: one single-channel layer per channel
-            layers += [Layer(f"{name}Channel_{c}", ofmap_px * filt_h * filt_w * filters)
-                       for c in range(channels)]
-        else:
-            layers.append(Layer(name, ofmap_px * filt_h * filt_w * channels * filters))
+        # The number of filters of a depth-wise layer is the one per channel, so its MAC
+        # count has the same formula
+        layers.append(Layer(name, ofmap_px * filt_h * filt_w * channels * filters))
     return layers
 
 

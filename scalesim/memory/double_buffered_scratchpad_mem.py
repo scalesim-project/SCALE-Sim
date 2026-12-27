@@ -389,6 +389,9 @@ class double_buffered_scratchpad:
             filter_serviced_cycles = []
             ofmap_serviced_cycles = []
 
+            if line_id > 0 and line_id % demand.rows_per_group == 0:
+                self.start_group(line_id // demand.rows_per_group, line_id + self.stall_cycles)
+
             for i in range(ofmap_demand.shape[0]):
                 cycle = float(line_id + self.stall_cycles)
                 line_id += 1
@@ -438,6 +441,16 @@ class double_buffered_scratchpad:
 
         # END of serving demands from memory
         self.traces_valid = True
+
+    #
+    def start_group(self, group, cycle):
+        """
+        Method to start with the next group of the layer: the next channel of a depth-wise
+        convolution. In USER mode, the operands of each group are prefetched on their own.
+        """
+        if not self.estimate_bandwidth_mode:
+            self.stall_cycles += max(self.ifmap_buf.start_group(group, cycle),
+                                     self.filter_buf.start_group(group, cycle))
 
     #
     def get_total_compute_cycles(self):

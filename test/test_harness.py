@@ -171,7 +171,7 @@ def test_topology_layers_and_macs(tmp_path, monkeypatch):
           "c2, 13, 13, 3, 3, 4, 7, 2,\n"
           "DP_c3, 6, 6, 3, 3, 3, 1, 1,\n")
     layers = harness.topology_layers(SimCase("t", "unused.cfg", "conv.csv"))
-    assert [layer.macs for layer in layers] == [12 * 12 * 54 * 10, 6 * 6 * 36 * 7] + [16 * 9] * 3
+    assert [layer.macs for layer in layers] == [12 * 12 * 54 * 10, 6 * 6 * 36 * 7, 16 * 9 * 3]
     write(tmp_path / "gemm.csv", "Layer Name, M, N, K,\ng1, 40, 12, 36,\n")
     assert harness.topology_layers(SimCase("t", "unused.cfg", "gemm.csv", gemm=True))[0].macs \
         == 40 * 12 * 36

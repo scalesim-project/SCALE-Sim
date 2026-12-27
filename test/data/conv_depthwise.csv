@@ -1,0 +1,4 @@
+Layer name, IFMAP Height, IFMAP Width, Filter Height, Filter Width, Channels, Num Filter, Strides, Sparsity,
+DP_a, 9, 9, 3, 3, 6, 1, 1, 2:4,
+pointwise, 7, 7, 1, 1, 6, 8, 1, 2:4,
+DP_two_filters_per_channel, 9, 11, 3, 3, 4, 2, 2, 1:4,
