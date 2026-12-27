@@ -325,6 +325,9 @@ def test_reports_agree_with_each_other(case, result):
 def test_sram_traces_match_reported_accesses(case, result):
     """Each SRAM trace holds as many accesses as DETAILED_ACCESS_REPORT counts.
 
+    With a stride that does not fit the input evenly (conv_b of conv_small.csv), the last windows
+    reach over the edge of the input. The report used to count reads for the part outside.
+
     Dense cases only: with sparsity the report counts modeled re-reads (an input row read
     M/N times) and skew slots that the trace does not list, by design.
     """
@@ -342,6 +345,23 @@ def test_sram_traces_match_reported_accesses(case, result):
     check(problems["read"], "SRAM read traces disagree with the report")
     check(problems["write"], "The SRAM write trace disagrees with the report", case,
           known_bug="ofmap_sram_trace_count")
+
+
+@pytest.mark.parametrize("sparsity, ratio", [("2:4", 2), ("1:4", 4)])
+def test_sparse_ifmap_reads_do_not_count_the_part_outside_the_input(sparsity, ratio, tmp_path):
+    """Layer-wise sparsity with an uneven stride: M/N reads for each IFMAP read in the trace."""
+    topology = tmp_path / "topology.csv"
+    topology.write_text("Layer name, IFMAP Height, IFMAP Width, Filter Height, Filter Width, "
+                        "Channels, Num Filter, Strides, Sparsity,\n"
+                        f"conv, 8, 10, 3, 3, 4, 12, 2, {sparsity},\n", encoding="utf-8")
+    case = harness.SimCase(name="uneven", config="test/data/base.cfg", topology=str(topology),
+                           overrides=(("sparsity", "SparsitySupport", "true"),
+                                      ("run_presets", "InterfaceBandwidth", "USER")))
+    result = harness.run_case(case, tmp_path)
+    trace = harness.load_trace(result.layer_dirs()[0] / "IFMAP_SRAM_TRACE.csv")
+    in_trace = np.count_nonzero(trace[:, 1:] != -1)
+    row = result.records("DETAILED_ACCESS_REPORT.csv")[0]
+    assert row["SRAM IFMAP Reads"] == ratio * in_trace
 
 
 @pytest.mark.parametrize("case", INVARIANT_CASES, ids=_ids(INVARIANT_CASES))

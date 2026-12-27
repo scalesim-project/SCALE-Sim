@@ -169,7 +169,10 @@ class operand_matrix(object):
 
         ofmap_px, window = range(self.ofmap_px_per_filt), range(int(self.conv_window_size))
         filters = range(int(self.num_filters))
-        return address_matrix(self.calc_ifmap_elem_addr, ofmap_px, window), \
+        # With a stride that does not fit the IFMAP evenly, the last windows reach past its edge
+        past_edge = (self.ofmap_rows - 1) * self.row_stride + self.filter_rows > self.ifmap_rows \
+            or (self.ofmap_cols - 1) * self.col_stride + self.filter_cols > self.ifmap_cols
+        return address_matrix(self.calc_ifmap_elem_addr, ofmap_px, window, has_nulls=past_edge), \
                address_matrix(self.calc_filter_elem_addr, window, filters), \
                address_matrix(self.calc_ofmap_elem_addr, ofmap_px, filters)
 

@@ -33,15 +33,17 @@ class address_matrix:
     compute simulation needs of a numpy array: shape, transpose, slices, and np.asarray().
     """
     #
-    def __init__(self, address_of, rows, cols, transposed=False):
+    def __init__(self, address_of, rows, cols, transposed=False, has_nulls=False):
         """
         address_of(i, j) returns the addresses at row indices i and column indices j, which are
-        integer arrays that broadcast against each other. rows and cols are ranges.
+        integer arrays that broadcast against each other. rows and cols are ranges. 'has_nulls'
+        tells that some of the addresses can be null requests (-1).
         """
         self._address_of = address_of
         self._rows = rows
         self._cols = cols
         self._transposed = transposed
+        self.has_nulls = has_nulls
 
     #
     @property
@@ -75,7 +77,8 @@ class address_matrix:
         """
         Method to get the transposed matrix. np.transpose() calls it as well.
         """
-        return address_matrix(self._address_of, self._rows, self._cols, not self._transposed)
+        return address_matrix(self._address_of, self._rows, self._cols, not self._transposed,
+                              self.has_nulls)
 
     #
     def __getitem__(self, key):
@@ -88,7 +91,7 @@ class address_matrix:
         if self._transposed:
             first, second = second, first
         return address_matrix(self._address_of, self._rows[first], self._cols[second],
-                              self._transposed)
+                              self._transposed, self.has_nulls)
 
     #
     def __array__(self, dtype=None, copy=None):
@@ -222,6 +225,19 @@ class fold_list:
         width, prefix, suffix, skew, flip = numbers[5:]
         return demand_fold(address_matrix.from_numbers(self._address_of, numbers[:5]), width,
                            prefix=prefix, suffix=suffix, skew=bool(skew), flip=bool(flip))
+
+
+def count_requests(block):
+    """
+    Function to count the addresses in a part of an operand matrix. Null requests (-1) are not
+    accesses: with a stride that does not fit the IFMAP evenly, the last convolution windows reach
+    past its edge.
+    """
+    if isinstance(block, address_matrix) and not block.has_nulls:
+        return block.shape[0] * block.shape[1]
+    step = window_rows(block.shape[1])
+    return sum(int(np.count_nonzero(np.asarray(block[start:start + step, :]) != -1))
+               for start in range(0, block.shape[0], step))
 
 
 def window_rows(width, window_elems=None):

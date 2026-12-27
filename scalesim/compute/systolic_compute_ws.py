@@ -9,8 +9,8 @@ from array import array
 import math
 import numpy as np
 from scalesim.scale_config import scale_config as cfg
-from scalesim.compute.demand_stream import (concatenate_folds, demand_fold, demand_stream,
-                                            fold_list, prefetch_order)
+from scalesim.compute.demand_stream import (concatenate_folds, count_requests, demand_fold,
+                                            demand_stream, fold_list, prefetch_order)
 from scalesim.compute.compression import compression as cp
 
 class systolic_compute_ws:
@@ -246,6 +246,7 @@ class systolic_compute_ws:
         Method to describe the ifmap demand of each fold.
         """
         self.ifmap_reads = 0
+        requests = {}       # of each row fold: they are the same in every column fold
         folds = fold_list()
         for fc in range(self.col_fold):
             # for fr in range(self.row_fold):
@@ -254,6 +255,7 @@ class systolic_compute_ws:
                     col_start_id = fr * (self.arr_row * 2) # Since we need 2 tiles
                     col_end_idx = min(col_start_id + (self.arr_row * 2), self.Sr)
                     this_fold_demand = self.ifmap_op_mat_original[:,col_start_id: col_end_idx]
+                    null_requests = this_fold_demand.size - count_requests(this_fold_demand)
 
                     # Need to add custom skew for row-wise sparsity
                     this_fold_demand = skew_matrix_row_sparsity(this_fold_demand, self.arr_row, \
@@ -266,16 +268,21 @@ class systolic_compute_ws:
                     # See the comment on ifmap_prefetch generation
                     this_fold_demand = self.ifmap_op_mat[:,col_start_id: col_end_idx]
 
+                    if fr not in requests:
+                        requests[fr] = count_requests(this_fold_demand)
+
                 if self.config.sparsity_support:
                     if self.config.sparsity_optimized_mapping:
-                        self.ifmap_reads += this_fold_demand.shape[0] * this_fold_demand.shape[1]
+                        # Every block is read block size / 2 times
+                        self.ifmap_reads += this_fold_demand.shape[0] * this_fold_demand.shape[1] \
+                                            - null_requests * (self.config.sparsity_block_size // 2)
                     else:
                         # A single block of input is shared among M/N rows, hence a row needs to be
                         # read M/N times (assume absence of any broadcast)
-                        self.ifmap_reads += this_fold_demand.shape[0] * this_fold_demand.shape[1] * \
+                        self.ifmap_reads += requests[fr] * \
                                             (self.sparsity_ratio_M / self.sparsity_ratio_N)
                 else:
-                    self.ifmap_reads += this_fold_demand.shape[0] * this_fold_demand.shape[1]
+                    self.ifmap_reads += requests[fr]
 
                 # The prefix accounts for the cycles for weights to load, the suffix for the
                 # cycles for final output to drain out

@@ -9,8 +9,8 @@ from array import array
 import math
 import numpy as np
 from scalesim.scale_config import scale_config as cfg
-from scalesim.compute.demand_stream import (concatenate_folds, demand_fold, demand_stream,
-                                            fold_list, prefetch_order)
+from scalesim.compute.demand_stream import (concatenate_folds, count_requests, demand_fold,
+                                            demand_stream, fold_list, prefetch_order)
 
 
 class systolic_compute_is:
@@ -246,7 +246,7 @@ class systolic_compute_is:
                 # See the comment on ifmap_prefetch generation
                 this_fold_demand = \
                     self.ifmap_op_mat_trans[row_start_id:row_end_idx, col_start_id: col_end_idx]
-                self.ifmap_reads += this_fold_demand.shape[0] * this_fold_demand.shape[1]
+                self.ifmap_reads += count_requests(this_fold_demand)
 
                 # The IFMAP elems are needed to be filled in reverse order to ensure that
                 # top element is pushed in last to maintain alignment with the input elements

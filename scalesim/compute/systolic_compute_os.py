@@ -9,8 +9,8 @@ from array import array
 import math
 import numpy as np
 from scalesim.scale_config import scale_config as cfg
-from scalesim.compute.demand_stream import (concatenate_folds, demand_fold, demand_stream,
-                                            fold_list, prefetch_order)
+from scalesim.compute.demand_stream import (concatenate_folds, count_requests, demand_fold,
+                                            demand_stream, fold_list, prefetch_order)
 
 
 class systolic_compute_os:
@@ -228,6 +228,7 @@ class systolic_compute_os:
         Method to describe the ifmap demand of each fold.
         """
         self.ifmap_reads = 0
+        requests = {}       # of each row fold: they are the same in every column fold
         folds = fold_list()
         for fc in range(self.col_fold):
             for fr in range(self.row_fold):
@@ -237,7 +238,9 @@ class systolic_compute_os:
                 # Indexing the cols with row start and row end idx are correct
                 # See the comment on ifmap_prefetch generation
                 this_fold_demand = self.ifmap_op_mat_trans[:,row_start_id: row_end_idx]
-                self.ifmap_reads += this_fold_demand.shape[0] * this_fold_demand.shape[1]
+                if fr not in requests:
+                    requests[fr] = count_requests(this_fold_demand)
+                self.ifmap_reads += requests[fr]
 
                 # In this computation scheme we are allowing the generated outputs to drain out
                 # before starting the next fold. The suffix accounts for that extra time by adding
