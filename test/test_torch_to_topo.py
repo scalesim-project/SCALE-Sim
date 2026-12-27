@@ -306,6 +306,38 @@ def test_attention_is_written_as_its_multiplications(need_weights):
     assert all(row[0].startswith("attn.") for row in rows)
 
 
+def test_grouped_query_attention():
+    """Llama 3 and other models let several query heads share a key head and a value head.
+
+    With enable_gqa=True PyTorch repeats the shared heads itself, so the converter sees fewer key
+    heads than query heads. The rows are the same as with repeated heads: two multiplications per
+    query head. 5 positions, 4 query heads and 2 key heads of 8 features.
+    """
+    need("torch")
+    import torch
+    from torch import nn
+
+    class Attend(nn.Module):
+        def __init__(self, repeat):
+            super().__init__()
+            self.repeat = repeat
+
+        def forward(self, x):
+            shared = x[:, :2]
+            if self.repeat:
+                shared = shared.repeat_interleave(2, dim=1)
+                return nn.functional.scaled_dot_product_attention(x, shared, shared)
+            return nn.functional.scaled_dot_product_attention(x, shared, shared, enable_gqa=True)
+
+    heads = torch.zeros(1, 4, 5, 8)
+    grouped, not_converted = torch_to_topo.model_to_rows(Attend(False), example_input=heads)
+    repeated, _ = torch_to_topo.model_to_rows(Attend(True), example_input=heads)
+    assert not_converted == {}
+    assert [row[1:] for row in grouped] == ([[5, 1, 1, 1, 8, 5, 1]] * 4     # query x key^T
+                                            + [[5, 1, 1, 1, 5, 8, 1]] * 4)  # weights x value
+    assert grouped == repeated
+
+
 def test_vision_transformer_by_name(tmp_path):
     """ViT-B/16: the patch convolution, 12 blocks of attention and MLP, and the classifier.
 

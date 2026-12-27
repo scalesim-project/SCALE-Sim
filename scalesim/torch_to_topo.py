@@ -196,9 +196,12 @@ class _Recorder:
             self.rows.append([self._name(operation), int(left[-2]), 1, 1, 1, int(left[-1]),
                               int(right[-1]), 1])
 
-    def attention(self, query_shape, key_shape, value_shape):
-        """scaled_dot_product_attention: query x key^T, then the weights x value."""
+    def attention(self, query_shape, key_shape, value_shape, grouped_query=False):
+        """scaled_dot_product_attention: query x key^T, then the weights x value. With
+        grouped-query attention, several query heads share a key head and a value head."""
         query, key, value = list(query_shape), list(key_shape), list(value_shape)
+        if grouped_query:
+            key[-3] = value[-3] = query[-3]     # one matrix pair for every query head
         self.matmul(query, key[:-2] + [key[-1], key[-2]])
         self.matmul(query[:-1] + [key[-2]], value)
 
@@ -263,7 +266,8 @@ def _recording(recorder):
         def wrapper(*args, **kwargs):
             recorder.attention(_argument(args, kwargs, 0, "query").shape,
                                _argument(args, kwargs, 1, "key").shape,
-                               _argument(args, kwargs, 2, "value").shape)
+                               _argument(args, kwargs, 2, "value").shape,
+                               grouped_query=kwargs.get("enable_gqa", False))
             return original(*args, **kwargs)
         return wrapper
 
