@@ -481,14 +481,16 @@ class repeated_stream:
     depth-wise convolution. All groups have the demand of the first one, at other addresses.
     """
     #
-    def __init__(self, stream, num_groups, address_steps):
+    def __init__(self, stream, num_groups, address_steps, first_group=0):
         """
-        'stream' is the demand_stream of the first group. 'address_steps' has the distance between
-        the addresses of two consecutive groups for the IFMAP, the filter and the OFMAP.
+        'stream' is the demand_stream of the first group of the layer. 'address_steps' has the
+        distance between the addresses of two consecutive groups for the IFMAP, the filter and the
+        OFMAP. In the multi-core simulator, a core runs 'num_groups' groups from 'first_group' on.
         """
         self.stream = stream
         self.num_groups = num_groups
         self.address_steps = address_steps
+        self.first_group = first_group
         self.num_rows = num_groups * stream.num_rows
         self.rows_per_group = stream.num_rows
 
@@ -497,7 +499,7 @@ class repeated_stream:
         """
         Method to go through the layer in windows, as with a demand_stream.
         """
-        for group in range(self.num_groups):
+        for group in range(self.first_group, self.first_group + self.num_groups):
             for window in self.stream.windows():
                 yield tuple(_shift(rows, group * step)
                             for rows, step in zip(window, self.address_steps))
@@ -516,13 +518,15 @@ class group_order:
     'prefetch_order'. It is the order of the first group, at other addresses.
     """
     #
-    def __init__(self, order, address_step, group=0):
+    def __init__(self, order, address_step, first_group=0, group=0):
         """
-        'order' is the prefetch order of the first group, and 'address_step' the distance between
-        the addresses of two consecutive groups.
+        'order' is the prefetch order of the first group of the layer, and 'address_step' the
+        distance between the addresses of two consecutive groups. 'group' is counted from
+        'first_group' on, as in 'repeated_stream'.
         """
         self.order = order
         self.address_step = address_step
+        self.first_group = first_group
         self.group = group
         self.size = order.size
 
@@ -531,14 +535,15 @@ class group_order:
         """
         Method to get the prefetch order of another group.
         """
-        return group_order(self.order, self.address_step, group)
+        return group_order(self.order, self.address_step, self.first_group, group)
 
     #
     def read(self, start, stop):
         """
         Method to get the addresses at indices start to stop - 1.
         """
-        return _shift(self.order.read(start, stop), self.group * self.address_step)
+        return _shift(self.order.read(start, stop),
+                      (self.first_group + self.group) * self.address_step)
 
 
 def order_windows(order):

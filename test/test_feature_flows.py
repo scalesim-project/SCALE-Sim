@@ -15,6 +15,8 @@ import shutil
 import subprocess
 import sys
 
+import pytest
+
 import sim_harness as harness
 
 REPO = harness.REPO_ROOT
@@ -44,7 +46,8 @@ def compute_report(folder):
 
 # ---- Ramulator -----------------------------------------------------------------------------
 
-def test_ramulator_flow(tmp_path):
+@pytest.mark.parametrize("workload", ["conv_small", "conv_depthwise"])
+def test_ramulator_flow(tmp_path, workload):
     """The four steps of README_ramulator.md on a small three-layer workload.
 
     Ramulator's DRAM latencies are far above the ideal one cycle, so the second SCALE-Sim
@@ -54,7 +57,7 @@ def test_ramulator_flow(tmp_path):
                             "the Ramulator submodule built with SCALE-Sim's patch "
                             "(README_ramulator.md, step 1c)")
     env = environment()
-    topology = REPO / "test/data/conv_small.csv"
+    topology = REPO / f"test/data/{workload}.csv"
     base = (REPO / "test/data/base.cfg").read_text()
     base = base.replace("run_name = base", "run_name = dramflow")
     base = base.replace("InterfaceBandwidth: CALC", "InterfaceBandwidth: USER")
@@ -168,6 +171,25 @@ def test_accelergy_energy_grows_with_the_workload(tmp_path):
     for name in ("systolic_array.PE[0].mac", "systolic_array.ifmap_glb",
                  "systolic_array.weights_glb", "systolic_array.psum_glb"):
         assert two[name] > one[name], (name, one[name], two[name])
+
+
+def test_accelergy_energy_of_a_depthwise_layer(tmp_path):
+    """A depth-wise layer needs the MAC and DRAM energy of its channels as separate layers.
+
+    (The energy of the SRAMs depends on which addresses follow each other, and on the time from
+    the first to the last access of a layer, so it is not the same.)
+    """
+    need_accelergy()
+    header = ONE_LAYER.split("\n", maxsplit=1)[0] + "\n"
+    channel = "11, 9, 3, 3, 1, 2, 1,\n"
+    layer = run_accelergy_flow(tmp_path, "layer", header + "DP_conv, 11, 9, 3, 3, 4, 2, 1,\n")
+    channels = run_accelergy_flow(tmp_path, "channels", header + "".join(
+        f"channel_{index}, {channel}" for index in range(4)))
+    assert set(layer) == set(channels)
+    for name, energy in channels.items():
+        assert layer[name] > 0 or energy == 0, name
+        if not name.endswith("_glb"):
+            assert layer[name] == pytest.approx(energy, rel=1e-6), name
 
 
 # ---- Accelergy inputs from the simulator (no Accelergy needed) ----------------------------

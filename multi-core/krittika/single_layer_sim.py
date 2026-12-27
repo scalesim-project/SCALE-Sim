@@ -1,6 +1,7 @@
 import math
 import os.path
 
+from scalesim.compute.demand_stream import address_matrix
 from scalesim.compute.operand_matrix import operand_matrix
 from scalesim.memory.double_buffered_scratchpad_mem import double_buffered_scratchpad
 
@@ -140,21 +141,34 @@ class SingleLayerSim:
                              "cores. Conv and GEMM layers run on matmul cores; vector cores run "
                              "activation layers only.")
         input_rows_per_part = math.ceil(ifmap_matrix.shape[0] / self.num_input_part)
-        filter_cols_per_part = math.ceil(filter_matrix.shape[1] / self.num_filter_part)
+
+        # The filter parts share the filters of the layer. For a depth-wise convolution they share
+        # the channels, with all filters of a channel: the operand matrices are those of the first
+        # channel, and a core runs its channels one after the other
+        num_channels = self.op_mat_obj.num_groups
+        is_depthwise = num_channels > 1
+        num_filters = num_channels if is_depthwise else filter_matrix.shape[1]
+        filter_cols_per_part = math.ceil(num_filters / self.num_filter_part)
 
         for inp_part in range(self.num_input_part):
             ifmap_row_start = inp_part * input_rows_per_part
             ifmap_row_end = min(ifmap_row_start + input_rows_per_part, ifmap_matrix.shape[0])
+
+            if ifmap_row_start >= ifmap_row_end:
+                continue        # fewer rows than input parts: the remaining cores have no work
 
             ifmap_part = ifmap_matrix[ifmap_row_start:ifmap_row_end,:]
 
             for filt_part in range(self.num_filter_part):
 
                 filt_col_start = filt_part * filter_cols_per_part
-                filt_col_end = min(filt_col_start + filter_cols_per_part, filter_matrix.shape[1])
+                filt_col_end = min(filt_col_start + filter_cols_per_part, num_filters)
+                if filt_col_start >= filt_col_end:
+                    continue    # fewer filters than filter parts
 
-                filter_part = filter_matrix[:, filt_col_start: filt_col_end]
-                ofmap_part = ofmap_matrix[ifmap_row_start: ifmap_row_end, filt_col_start:filt_col_end]
+                filter_cols = slice(None) if is_depthwise else slice(filt_col_start, filt_col_end)
+                filter_part = filter_matrix[:, filter_cols]
+                ofmap_part = ofmap_matrix[ifmap_row_start: ifmap_row_end, filter_cols]
 
                 this_part_compute_node = ComputeNode()
                 this_part_compute_node.set_params(config=self.config_obj,
@@ -164,6 +178,10 @@ class SingleLayerSim:
                 this_part_compute_node.set_operands(ifmap_opmat=ifmap_part,
                                                     filter_opmat=filter_part,
                                                     ofmap_opmat=ofmap_part)
+                if is_depthwise:
+                    this_part_compute_node.set_channels(filt_col_start,
+                                                        filt_col_end - filt_col_start,
+                                                        self.op_mat_obj.get_group_address_steps())
 
                 self.compute_node_list += [this_part_compute_node]
 
@@ -419,6 +437,11 @@ class SingleLayerSim:
             self.run_compute_all_parts()
 
         _, _, ofmap_matrix = self.get_operand_matrices()
+        if self.op_mat_obj.num_groups > 1:
+            # Depth-wise convolution: the ofmap of all channels, not only of the first one
+            rows, filters = ofmap_matrix.shape
+            return address_matrix(self.op_mat_obj.calc_ofmap_elem_addr, range(rows),
+                                  range(filters * self.op_mat_obj.num_groups))
         return ofmap_matrix
 
 

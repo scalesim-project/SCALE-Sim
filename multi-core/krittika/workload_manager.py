@@ -7,6 +7,7 @@ class WorkloadManager:
         self.num_layers = 0
         self.topo_file_name = ''
         self.topo_list = []
+        self.depthwise_layers = set()       # ids of the depth-wise convolutions
         self.spatio_temp_dim_arrays = []
         self.layers_calculated_hyperparams = []
         self.topo_valid = False
@@ -21,10 +22,16 @@ class WorkloadManager:
 
         for index, row in enumerate(f):
                 format = str(row.strip("").split(', ')[0].strip(""))
-                assert format in ['gemm', 'conv', 'activation']
+                assert format in ['gemm', 'conv', 'DP_conv', 'activation'], \
+                    f"Unsupported layer type '{format}', choose from conv, DP_conv, gemm, activation"
 
                 if format == "conv":
                     self.load_arrays_conv(row, index)
+                elif format == "DP_conv":
+                    # A depth-wise convolution, marked with 'DP' as in a scalesim topology. Each
+                    # channel has its own filters: the number of filters is the one per channel
+                    self.load_arrays_conv(row, index)
+                    self.depthwise_layers.add(index)
                 elif format == "gemm":
                     self.load_arrays_gemm(row, index)
                 elif format == "activation":
@@ -103,7 +110,7 @@ class WorkloadManager:
                 ofmap_h = int(math.ceil((ifmap_h - filt_h + stride_h) / stride_h))
                 ofmap_w = int(math.ceil((ifmap_w - filt_w + stride_w) / stride_w))
                 num_mac = ofmap_h * ofmap_w * filt_h * filt_w * num_ch * num_filt
-                window_size = filt_h * filt_w * num_ch
+                window_size = filt_h * filt_w * num_ch // self.get_layer_num_groups(layer_id)
                 entry = [layer_id, ofmap_h, ofmap_w, num_mac, window_size]
                 self.layers_calculated_hyperparams.append(entry)
         self.topo_hyper_param_valid = True
@@ -149,6 +156,12 @@ class WorkloadManager:
 
 
     #
+    def get_layer_num_groups(self, layer_id=0):
+        """Number of parts of the layer that a core runs one after the other: the channels of a
+        depth-wise convolution, as in scalesim. Any other layer has one part."""
+        return self.get_layer_num_channels(layer_id) if layer_id in self.depthwise_layers else 1
+
+    #
     def get_layer_sparsity_ratio(self, layer_id=0):
         """N:M sparsity ratio of the layer. The multi-core model is dense: 1:1."""
         return 1, 1
@@ -189,7 +202,7 @@ class WorkloadManager:
 
         layer_hyperparams = self.get_layer_hyperparams(layer_id)
 
-        num_filters = self.get_layer_num_filters(layer_id)
+        num_filters = self.get_layer_num_filters(layer_id) * self.get_layer_num_groups(layer_id)
         num_ofmap_px = layer_hyperparams[1] * layer_hyperparams[2] * num_filters 
         return num_ofmap_px
 
@@ -226,7 +239,7 @@ class WorkloadManager:
 
         num_filt  = self.get_layer_num_filters(layer_id= layer_id)
         num_ofmap = self.get_layer_num_ofmap_px(layer_id=layer_id)
-        num_ofmap = int(num_ofmap / num_filt)
+        num_ofmap = num_ofmap // (num_filt * self.get_layer_num_groups(layer_id))
         window_sz = self.get_layer_window_size(layer_id=layer_id)
         if df == 'os':
             s_row = num_ofmap

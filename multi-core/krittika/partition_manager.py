@@ -104,6 +104,7 @@ class PartitionManager:
     def search_matmul_layer_opt_config(self, layer_id=0, part_list=None, dataflow_list=None):
         min_runtime = 10 ** 10
         M, N, K = self.workload.get_transformed_mnk_dimensions(layer_id)
+        num_channels = self.workload.get_layer_num_groups(layer_id)     # 1 if not depth-wise
 
         arr_row, arr_col = self.config.get_matmul_dims()
 
@@ -116,7 +117,14 @@ class PartitionManager:
             filter_part = part_pair[1]
 
             for df in dataflow_list:
-                runtime = self.get_mat_mul_analytical_runtime(M, N, K, df, arr_row, arr_col, input_part, filter_part)
+                if num_channels > 1:
+                    # The filter parts of a depth-wise convolution are groups of channels. A core
+                    # runs its channels one after the other
+                    ofmap_px = M // (N * num_channels)
+                    runtime = self.get_mat_mul_analytical_runtime(ofmap_px, N, K, df, arr_row, arr_col, input_part, 1)
+                    runtime *= math.ceil(num_channels / filter_part)
+                else:
+                    runtime = self.get_mat_mul_analytical_runtime(M, N, K, df, arr_row, arr_col, input_part, filter_part)
 
                 if runtime < min_runtime:
                     min_runtime = runtime
@@ -145,8 +153,9 @@ class PartitionManager:
             max_input_part = math.floor(M/arr_col)
             max_filter_part = N
 
-        input_part = min(max_input_part, input_part)
-        filter_part = min(max_filter_part, filt_part)
+        # At least one part, also for a layer that is smaller than the array
+        input_part = max(1, min(max_input_part, input_part))
+        filter_part = max(1, min(max_filter_part, filt_part))
 
         Mprime = math.ceil(M/input_part)
         Nprime = math.ceil(N/filter_part)

@@ -91,8 +91,7 @@ class operand_matrix(object):
         self.num_filters = self.topoutil.get_layer_num_filters(self.layer_id)
         # A depth-wise convolution has one group per channel, any other layer has one group. The
         # operand matrices are those of the first group (see get_group_address_steps)
-        if hasattr(self.topoutil, 'get_layer_num_groups'):      # not in the multi-core simulator
-            self.num_groups = self.topoutil.get_layer_num_groups(self.layer_id)
+        self.num_groups = self.topoutil.get_layer_num_groups(self.layer_id)
         self.channels_per_group = self.num_input_channels // self.num_groups
         self.row_stride, self.col_stride = self.topoutil.get_layer_strides(self.layer_id)
         self.sparsity_ratio_N, self.sparsity_ratio_M = \

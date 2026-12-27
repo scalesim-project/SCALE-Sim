@@ -1,5 +1,7 @@
 import numpy as np
 
+from scalesim.compute.demand_stream import group_order, repeated_stream
+
 from krittika.config.krittika_config import KrittikaConfig
 from krittika.compute.mat_mul.systolic_mat_mul_os import SystolicMatMulOS
 from krittika.compute.mat_mul.systolic_mat_mul_ws import SystolicMatMulWS
@@ -30,6 +32,11 @@ class ComputeNode:
         self.ifmap_matrix = np.ones((1, 1))
         self.filter_matrix = np.ones((1, 1))
         self.ofmap_matrix = np.ones((1, 1))
+
+        # Channels of a depth-wise convolution: see set_channels()
+        self.first_channel = 0
+        self.num_channels = 1
+        self.channel_address_steps = None
 
         # Flags
         self.params_set = False
@@ -107,6 +114,19 @@ class ComputeNode:
                 self.selected_compute_node.calc_simd_unit()
 
     #
+    def set_channels(self, first_channel, num_channels, address_steps):
+        """
+        For a depth-wise convolution, whose operand matrices are those of its first channel: this
+        core runs 'num_channels' channels one after the other, from 'first_channel' on.
+        'address_steps' has the distance between the addresses of two consecutive channels for
+        the ifmap, the filter and the ofmap.
+        """
+        assert self.compute_unit == 'matmul' and first_channel >= 0 and num_channels > 0
+        self.first_channel = first_channel
+        self.num_channels = num_channels
+        self.channel_address_steps = address_steps
+
+    #
     def calc_demand_matrices(self):
         assert self.params_set and self.operands_valid
         self.selected_compute_node.create_all_operand_demand_matrix()
@@ -125,7 +145,11 @@ class ComputeNode:
         """The demand a few cycles at a time. The demand matrices of a large layer do not fit
         in memory, so they are not built."""
         assert self.params_set and self.operands_valid
-        return self.selected_compute_node.get_demand_stream()
+        demand = self.selected_compute_node.get_demand_stream()
+        if self.channel_address_steps is not None:
+            demand = repeated_stream(demand, self.num_channels, self.channel_address_steps,
+                                     self.first_channel)
+        return demand
 
     #
     def release_matrices(self):
@@ -136,7 +160,12 @@ class ComputeNode:
     def get_prefetch_orders(self):
         """The order in which the ifmap and the filter are prefetched, without the matrices."""
         assert self.params_set and self.operands_valid
-        return self.selected_compute_node.get_fetch_orders()
+        orders = self.selected_compute_node.get_fetch_orders()
+        if self.channel_address_steps is not None:
+            # Each channel is prefetched on its own
+            orders = tuple(group_order(order, step, self.first_channel)
+                           for order, step in zip(orders, self.channel_address_steps))
+        return orders
 
     #
     def get_prefetch_matrices(self):
@@ -148,6 +177,7 @@ class ComputeNode:
         assert self.operands_valid
         if self.compute_unit == 'matmul':
             num_compute = self.ifmap_matrix.shape[0] * self.ifmap_matrix.shape[1] * self.filter_matrix.shape[1]
+            num_compute *= self.num_channels
         elif self.compute_unit == 'vector':
             num_compute = self.ifmap_matrix.shape[0] * self.ifmap_matrix.shape[1] 
         return num_compute
@@ -155,10 +185,12 @@ class ComputeNode:
     #
     def get_operand_dims(self):
         """Shape of the work this core does: (input rows, window size, filter columns) on
-        a matmul core, the shape of the tensor on a vector core."""
+        a matmul core, the shape of the tensor on a vector core. For a depth-wise convolution,
+        the input rows of all channels of this core count."""
         assert self.operands_valid
         if self.compute_unit == 'matmul':
-            return self.ifmap_matrix.shape[0], self.ifmap_matrix.shape[1], self.filter_matrix.shape[1]
+            return self.ifmap_matrix.shape[0] * self.num_channels, self.ifmap_matrix.shape[1], \
+                self.filter_matrix.shape[1]
         return self.ifmap_matrix.shape
 
     #
@@ -194,16 +226,16 @@ class ComputeNode:
     def get_ifmap_requests(self):
         assert self.operands_valid
 
-        return self.selected_compute_node.get_mat1_reads()
+        return self.selected_compute_node.get_mat1_reads() * self.num_channels
 
     #
     def get_filter_requests(self):
         assert self.operands_valid
 
-        return self.selected_compute_node.get_mat2_reads()
+        return self.selected_compute_node.get_mat2_reads() * self.num_channels
     
     #
     def get_ofmap_requests(self):
         assert self.operands_valid
 
-        return self.selected_compute_node.get_outmat_writes()
+        return self.selected_compute_node.get_outmat_writes() * self.num_channels

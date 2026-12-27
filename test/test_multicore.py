@@ -12,6 +12,7 @@ import os
 import subprocess
 import sys
 
+import numpy as np
 import pytest
 
 import sim_harness as harness
@@ -23,14 +24,17 @@ DATA = harness.REPO_ROOT / "test/data/multicore"
 WORKLOAD = DATA / "workload.csv"  # conv 14x14x6 with 16 3x3 filters; GEMM 24x16x18; ReLU
 CONV_MACS = 12 * 12 * 16 * (3 * 3 * 6)
 GEMM_MACS = 24 * 16 * 18
+DEPTHWISE = "DP_conv, 14, 14, 3, 3, 6, 2, 1"  # 6 channels with 2 filters each
+DEPTHWISE_OUTPUTS = 12 * 12 * 6 * 2
 RELU_ELEMENTS = 24 * 16  # the ReLU layer works on the GEMM layer's output
 PARTITION_HEADER = "layer id, input parts, filter parts, unit, dataflow\n"
 REPORTS = ("COMPUTE_REPORT", "BANDWIDTH_REPORT", "DETAILED_ACCESS_REPORT", "TIME_REPORT")
 TIME_HEADER = ["LayerID", "Time (us)", "Compute Unit", "Cores Used", "Time Model"]
 
 
-def partition(input_parts, filter_parts, unit="matmul", dataflow="ws"):
-    return [f"{layer}, {input_parts}, {filter_parts}, {unit}, {dataflow}" for layer in range(3)]
+def partition(input_parts, filter_parts, unit="matmul", dataflow="ws", layers=3):
+    return [f"{layer}, {input_parts}, {filter_parts}, {unit}, {dataflow}"
+            for layer in range(layers)]
 
 
 def simulate_multicore(folder, overrides=(), parts=None, save_traces=False, workload=WORKLOAD,
@@ -84,12 +88,13 @@ def cores(count):
 
 # ---- One core is the single-core simulator -----------------------------------------------
 
-def single_core_reports(tmp_path, layer, mode):
+def single_core_reports(tmp_path, layer, mode, dataflow="ws"):
     """The same layer on the same 8x8 array in the single-core simulator."""
     topology = tmp_path / f"{layer}.csv"
-    if layer == "conv":
+    if layer != "gemm":
+        row = "conv, 14, 14, 3, 3, 6, 16, 1" if layer == "conv" else DEPTHWISE
         topology.write_text("Layer name, IFMAP Height, IFMAP Width, Filter Height, Filter Width, "
-                            "Channels, Num Filter, Strides,\nconv, 14, 14, 3, 3, 6, 16, 1,\n")
+                            f"Channels, Num Filter, Strides,\n{row},\n")
     else:
         topology.write_text("Layer Name, M, N, K,\ngemm, 24, 16, 18,\n")
     presets = "architecture_presets"
@@ -99,10 +104,34 @@ def single_core_reports(tmp_path, layer, mode):
         overrides=((presets, "ArrayHeight", "8"), (presets, "ArrayWidth", "8"),
                    (presets, "IfmapSramSzkB", "4"), (presets, "FilterSramSzkB", "4"),
                    (presets, "OfmapSramSzkB", "4"), (presets, "Bandwidth", "8"),
+                   (presets, "Dataflow", dataflow),
                    ("run_presets", "InterfaceBandwidth", mode),
                    ("run_presets", "TimeLinearModel", "TPUv4")))
     result = harness.run_case(case, tmp_path, save_traces=False)
     return {name: result.records(f"{name}.csv")[0] for name in REPORTS}
+
+
+def one_core(mode):
+    """Settings for one core that works like the single-core simulator."""
+    overrides = [cores(1), ("INTERFACE", "bandwidth mode", mode)]
+    if mode == "CALC":
+        interface = "per core user {} buf interface bw (words/cycle)"
+        overrides += [("INTERFACE", interface.format("ifmap"), 10),
+                      ("INTERFACE", interface.format("filter"), 10)]
+    return overrides
+
+
+def report_differences(layer, multi, layer_id, single):
+    problems = []
+    for name in REPORTS:
+        for column, value in multi[name][layer_id].items():
+            expected = single[name].get(column)
+            if column == "LayerID" or expected is None:
+                continue
+            if not harness.values_match(str(value), str(expected)):
+                problems.append(f"{layer} {name} '{column}': multi-core {value}, "
+                                f"single-core {expected}")
+    return problems
 
 
 @pytest.mark.parametrize("mode", ["USER", "CALC"])
@@ -115,23 +144,11 @@ def test_one_core_matches_the_single_core_simulator(tmp_path, mode):
     In CALC mode SCALE-Sim estimates with fixed DRAM read bandwidths of 10 words/cycle and
     an OFMAP bandwidth of one array row; the multi-core config is set to the same values.
     """
-    overrides = [cores(1), ("INTERFACE", "bandwidth mode", mode)]
-    if mode == "CALC":
-        interface = "per core user {} buf interface bw (words/cycle)"
-        overrides += [("INTERFACE", interface.format("ifmap"), 10),
-                      ("INTERFACE", interface.format("filter"), 10)]
-    multi = run_multicore(tmp_path / "multi", overrides, partition(1, 1))
+    multi = run_multicore(tmp_path / "multi", one_core(mode), partition(1, 1))
     problems = []
     for layer_id, layer in enumerate(("conv", "gemm")):
         single = single_core_reports(tmp_path, layer, mode)
-        for name in REPORTS:
-            for column, value in multi[name][layer_id].items():
-                expected = single[name].get(column)
-                if column == "LayerID" or expected is None:
-                    continue
-                if not harness.values_match(str(value), str(expected)):
-                    problems.append(f"{layer} {name} '{column}': multi-core {value}, "
-                                    f"single-core {expected}")
+        problems += report_differences(layer, multi, layer_id, single)
     assert not problems, "\n".join(problems)
 
 
@@ -166,6 +183,129 @@ def test_automatic_partition_strategies(tmp_path, strategy):
         row = compute[layer_id]
         done = row["Overall Util %"] / 100 * row["Total Cycles"] * (8 * 8) * 4
         assert done == pytest.approx(macs, rel=1e-9), f"{strategy} layer {layer_id}: {row}"
+
+
+def macs_done(reports, layer_id=0):
+    row = reports["COMPUTE_REPORT"][layer_id]
+    used = reports["TIME_REPORT"][layer_id]["Cores Used"]
+    return row["Overall Util %"] / 100 * row["Total Cycles"] * (8 * 8) * used
+
+
+@pytest.mark.parametrize("strategy", ["AUTO", "FILTER", "IFMAP", "CONST_DF"])
+def test_automatic_partition_of_a_layer_smaller_than_the_array(tmp_path, strategy):
+    """A layer with fewer filters than array columns can be partitioned.
+
+    It used to stop with a ZeroDivisionError.
+    """
+    workload = write_workload(tmp_path, "conv, 14, 14, 3, 3, 6, 3, 1")
+    reports = run_multicore(tmp_path, [("COMPUTE", "partition strategy", strategy)],
+                            workload=workload)
+    assert macs_done(reports) == pytest.approx(12 * 12 * 3 * 3 * 3 * 6, rel=1e-9)
+
+
+@pytest.mark.parametrize("row, parts, used, macs", [
+    ("conv, 14, 14, 3, 3, 6, 3, 1", "0, 1, 4, matmul, ws", 3, 12 * 12 * 3 * 3 * 3 * 6),
+    ("gemm, 2, 16, 18", "0, 4, 1, matmul, os", 2, 2 * 16 * 18)])
+def test_cores_without_work_are_left_out(tmp_path, row, parts, used, macs):
+    """With more parts than filters or input rows, the remaining cores have no work."""
+    reports = run_multicore(tmp_path, [], [parts], workload=write_workload(tmp_path, row))
+    assert reports["TIME_REPORT"][0]["Cores Used"] == used
+    assert macs_done(reports) == pytest.approx(macs, rel=1e-9)
+
+
+# ---- Depth-wise convolutions (issue #9, requested by AnandS09) ------------------------------
+# A 'DP_conv' layer. The filter parts share its channels, and a core runs its channels one
+# after the other, as the single-core simulator does.
+
+@pytest.mark.parametrize("mode", ["USER", "CALC"])
+@pytest.mark.parametrize("dataflow", ["ws", "os", "is"])
+def test_depthwise_layer_on_one_core_matches_the_single_core_simulator(tmp_path, dataflow, mode):
+    multi = run_multicore(tmp_path / "multi", one_core(mode), partition(1, 1, dataflow=dataflow, layers=1),
+                          workload=write_workload(tmp_path, DEPTHWISE))
+    single = single_core_reports(tmp_path, "depthwise", mode, dataflow)
+    problems = report_differences("depth-wise", multi, 0, single)
+    assert not problems, "\n".join(problems)
+
+
+def sram_trace(folder, core, operand):
+    return harness.load_trace(folder / f"traces/layer0/core{core}/{operand}_SRAM_TRACE.csv")[:, 1:]
+
+
+@pytest.mark.parametrize("dataflow", ["ws", "os", "is"])
+def test_filter_parts_share_the_channels_of_a_depthwise_layer(tmp_path, dataflow):
+    """Three cores with two channels each do what one core does for the six channels."""
+    workload = write_workload(tmp_path, DEPTHWISE)
+    for parts in (1, 3):
+        simulate_multicore(tmp_path / str(parts), [cores(parts)],
+                           partition(1, parts, dataflow=dataflow, layers=1), save_traces=True,
+                           workload=workload)
+    for operand in ("IFMAP", "FILTER", "OFMAP"):
+        together = np.concatenate([sram_trace(tmp_path / "3", core, operand) for core in range(3)])
+        assert np.array_equal(together, sram_trace(tmp_path / "1", 0, operand)), operand
+    one, three = (read_reports(tmp_path / parts)["COMPUTE_REPORT"][0]["Total Cycles"]
+                  for parts in "13")
+    assert one == 3 * three
+
+
+@pytest.mark.parametrize("mode", ["USER", "CALC"])
+@pytest.mark.parametrize("parts, used", [((1, 4), 3), ((2, 2), 4), ((4, 1), 4), ((2, 3), 6)])
+def test_every_output_of_a_depthwise_layer_is_computed_once(tmp_path, parts, used, mode):
+    """However the layer is split, no output is missing and no two cores compute the same one."""
+    overrides = [cores(parts[0] * parts[1]), ("INTERFACE", "bandwidth mode", mode)]
+    simulate_multicore(tmp_path, overrides, partition(*parts, dataflow="os", layers=1),
+                       save_traces=True, workload=write_workload(tmp_path, DEPTHWISE))
+    reports = read_reports(tmp_path)
+    assert reports["TIME_REPORT"][0]["Cores Used"] == used
+    assert macs_done(reports) == pytest.approx(DEPTHWISE_OUTPUTS * 3 * 3, rel=1e-9)
+
+    written = np.concatenate([sram_trace(tmp_path, core, "OFMAP").ravel() for core in range(used)])
+    written = np.sort(written[written != -1])
+    assert np.array_equal(written, 20000000 + np.arange(DEPTHWISE_OUTPUTS))
+
+
+def test_cores_with_the_same_number_of_channels_take_the_same_time(tmp_path):
+    """Each core prefetches its own channels, wherever they are, in USER mode as well."""
+    overrides = [cores(3), ("INTERFACE", "bandwidth mode", "USER")]
+    overrides += [("MEMORY", f"per core {operand} sram size kb", 1) for operand in ("ifmap", "filter")]
+    layer = simulate_multicore(tmp_path, overrides, partition(1, 3, layers=1),
+                               workload=write_workload(tmp_path, DEPTHWISE)
+                               ).single_layer_objects_list[0]
+    for values in (layer.total_cycles_list, layer.stall_cycles_list, layer.ifmap_dram_reads_list,
+                   layer.filter_dram_reads_list, layer.core_time_list):
+        assert len(values) == 3 and len(set(values)) == 1, values
+
+
+@pytest.mark.parametrize("filters", [1, 2, 12])
+def test_automatic_partition_of_a_depthwise_layer(tmp_path, filters):
+    """AUTO finds the fastest split; the other strategies run as well."""
+    workload = write_workload(tmp_path, f"DP_conv, 14, 14, 3, 3, 6, {filters}, 1")
+    cycles = {}
+    for strategy in ("AUTO", "FILTER", "IFMAP", "CONST_DF"):
+        reports = run_multicore(tmp_path / strategy, [("COMPUTE", "partition strategy", strategy)],
+                                workload=workload)
+        assert macs_done(reports) == pytest.approx(12 * 12 * 6 * filters * 3 * 3, rel=1e-9)
+        cycles[strategy] = reports["COMPUTE_REPORT"][0]["Total Cycles"]
+    by_hand = [run_multicore(tmp_path / "USER", [], [f"0, {split}, matmul, {dataflow}"],
+                             workload=workload)["COMPUTE_REPORT"][0]["Total Cycles"]
+               for split in ("1, 4", "2, 2", "4, 1") for dataflow in ("ws", "os", "is")]
+    assert cycles["AUTO"] == min(by_hand)
+    assert all(value >= cycles["AUTO"] for value in cycles.values())
+
+
+def test_activation_after_a_depthwise_layer(tmp_path):
+    """The activation works on the output of all channels."""
+    workload = write_workload(tmp_path, DEPTHWISE, "activation, relu")
+    reports = run_multicore(tmp_path, [], partition(1, 4, layers=2), workload=workload)
+    assert reports["COMPUTE_REPORT"][1]["Total Cycles"] == DEPTHWISE_OUTPUTS / (4 * 4)
+    assert reports["TIME_REPORT"][1]["Time (us)"] == pytest.approx(
+        operator_time("TPUv4", ["maximum"], (12 * 12 / 4, 6 * 2)))
+
+
+def test_unknown_layer_type_is_an_error(tmp_path):
+    with pytest.raises(AssertionError, match="Unsupported layer type 'dwconv', choose from conv, "
+                                             "DP_conv, gemm, activation"):
+        run_multicore(tmp_path, [], partition(1, 4),
+                      workload=write_workload(tmp_path, "dwconv, 14, 14, 3, 3, 6, 2, 1"))
 
 
 # ---- Core types ----------------------------------------------------------------------------
