@@ -13,7 +13,7 @@ pip install -e . -r requirements-dev.txt
 pytest -n auto --dist loadgroup
 ```
 
-With PyTorch installed, the 400 tests take about 45 seconds on 4 cores with
+With PyTorch installed, the 471 tests take about 75 seconds on 4 cores with
 `pytest -n auto --dist loadgroup`.
 Plain `pytest` also works (one process). To run part of the suite, use
 `pytest test/test_invariants.py`, or select by name with `-k`, e.g. `pytest -k user_ws_gemm`.
@@ -29,6 +29,7 @@ Plain `pytest` also works (one process). To run part of the suite, use
 | `test_read_buffer_stall_accounting.py` | Unit test for the read buffer's stall accounting. |
 | `test_utilities.py` | The report loader, `get_total_cycles()` and whether every file in `configs/` loads. |
 | `test_ofmap_bandwidth.py` | The OFMAP DRAM bandwidth estimate in `CALC` mode. |
+| `test_memory_use.py` | Checks window-independent outputs, trace writes during simulation, stable memory as cycle counts grow in the tested cases, and matrix release after each layer. |
 | `test_ramulator_trace.py` | Reads with a Ramulator latency trace. |
 | `test_tpu_latency.py` | Bypass mode, StableHLO input and the operator latency models. |
 | `test_torch_to_topo.py` | Topology rows, output sizes and MAC counts for PyTorch models, including function calls and attention. |

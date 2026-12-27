@@ -12,6 +12,7 @@ All notable changes to this project will be documented in this file.
 
 - In `CALC` mode, SCALE-Sim now estimates the OFMAP DRAM bandwidth each layer needs to run without stalls. `Avg OFMAP DRAM BW` reports this estimate. Previously it reported one array row per cycle for every layer (#107, reported by @Oliverwang11). `USER` mode is unchanged.
 - `load_layer_params_from_list` no longer drops the first value (the IFMAP height) when you pass a layer as a list of values (#40, reported by @AnandS09).
+- Large layers such as the convolution in #69 no longer run out of memory. SCALE-Sim writes traces as each layer runs and frees its matrices and buffers when it finishes (#69, reported by @Angiemaster, and #53, reported by @cawayee). In the [benchmark](README_memory_analysis.md), peak memory and CPU time each fell by a factor of 4.0 (geometric means). Reports and traces are unchanged. The `double_buffered_scratchpad` attributes `ifmap_trace_matrix`, `filter_trace_matrix` and `ofmap_trace_matrix` have been removed. Use `get_ifmap_sram_trace_matrix()`, `get_filter_sram_trace_matrix()` and `get_ofmap_sram_trace_matrix()`, respectively.
 
 ## [Released]
 
