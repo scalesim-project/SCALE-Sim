@@ -21,10 +21,12 @@ import pandas as pd
 try:
     from scalesim.stablehlo_parser import StableHLOParser, OpInfo
     STABLEHLO_AVAILABLE = True
+    STABLEHLO_IMPORT_ERROR = None
 except ImportError as e:
-    print(f"Warning: StableHLO parser not available: {e}")
-    print("Note: JAX/JAXlib are required for MLIR parsing. Install with: pip install jax jaxlib")
+    # Reported when a .mlir file is given. Nothing else needs the parser, and this module is
+    # imported in every run
     STABLEHLO_AVAILABLE = False
+    STABLEHLO_IMPORT_ERROR = e
     StableHLOParser = None
     OpInfo = None
 
@@ -1205,7 +1207,8 @@ def convert_mlir_if_needed(
     # Check if it's a .mlir file
     if topology_path.suffix.lower() == '.mlir':
         if not STABLEHLO_AVAILABLE:
-            print("ERROR: Cannot process .mlir files - StableHLO parser not available")
+            print("ERROR: Cannot process .mlir files - StableHLO parser not available: "
+                  f"{STABLEHLO_IMPORT_ERROR}")
             print("Please install required dependencies:")
             print("  pip install jax jaxlib")
             import sys

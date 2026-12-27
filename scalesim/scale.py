@@ -119,6 +119,11 @@ Examples:
                         help="Save the SRAM and DRAM traces: Y or N (default: N). They can "
                              "take many GB"
                         )
+    parser.add_argument('-j', '--jobs', metavar='N', type=int,
+                        default=1,
+                        help="Simulate up to N layers at the same time, on N CPU cores; 0 for "
+                             "all cores (default: 1). Each of them needs its own memory"
+                        )
     parser.add_argument('-b', '--bypass', action='store_true',
                         help="Bypass the cycle-accurate compute simulation and use "
                              "the closed-form analytical cycle model (fast; emits "
@@ -128,6 +133,8 @@ Examples:
     args = parser.parse_args(argv)
     if args.pytorch and args.t is not None:
         parser.error("give a topology file (-t) or a PyTorch model (--pytorch), not both")
+    if args.jobs < 0:
+        parser.error("-j takes a number of layers, or 0 for all CPU cores")
     topology = args.t if args.t is not None else DEFAULT_TOPOLOGY
     layout = args.l
     config = args.c
@@ -164,7 +171,8 @@ Examples:
                  topology=topology,
                  layout=layout,
                  input_type_gemm=GEMM_INPUT,
-                 bypass_compute=bypass_compute
+                 bypass_compute=bypass_compute,
+                 jobs=args.jobs or os.cpu_count() or 1
                  )
     s.run_scale(top_path=logpath)
     if save_space and not bypass_compute:

@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ### Features
 
 - Simulate a PyTorch model in one command with `python3 -m scalesim.scale --pytorch <model>`, or write just the topology file with `python3 -m scalesim.torch_to_topo <model>`. PyTorch is optional (see [requirements-torch.txt](requirements-torch.txt)). @farabimahmud requested this feature in #64. It builds on #131 by @Suyash20012000.
+- Simulate up to N layers in parallel with `-j N` or `--jobs N`. Use `-j 0` for all CPU cores. The default is still one layer at a time. @V-Run-P requested this feature in #101.
 
 ### Changes
 

@@ -139,7 +139,8 @@ def expected_reports(case: SimCase) -> list[str]:
     return list(REPORT_NAMES) + ([SPARSE_REPORT_NAME] if case.sparse else [])
 
 
-def run_case(case: SimCase, work_root: Path, save_traces: bool = True) -> SimResult:
+def run_case(case: SimCase, work_root: Path, save_traces: bool = True,
+             jobs: int = 1) -> SimResult:
     """Run `case` in-process; outputs go to work_root/<case name>/."""
     from scalesim.scale_sim import scalesim  # pylint: disable=import-outside-toplevel
 
@@ -160,7 +161,8 @@ def run_case(case: SimCase, work_root: Path, save_traces: bool = True) -> SimRes
                            config=str(config_path),
                            topology=str(REPO_ROOT / case.topology),
                            layout=str(REPO_ROOT / case.layout),
-                           input_type_gemm=case.gemm)
+                           input_type_gemm=case.gemm,
+                           jobs=jobs)
             sim.run_scale(top_path=str(outputs))
     except SystemExit as exc:  # scalesim calls exit() when an input file is missing
         raise SimulationError(case, f"the simulator called exit({exc.code!r})",

@@ -30,6 +30,7 @@ Plain `pytest` also works (one process). To run part of the suite, use
 | `test_utilities.py` | The report loader, `get_total_cycles()`, whether every file in `configs/` loads, input type detection and the Python defaults. |
 | `test_ofmap_bandwidth.py` | The OFMAP DRAM bandwidth estimate in `CALC` mode. |
 | `test_memory_use.py` | Checks window-independent outputs, trace writes during simulation, stable memory as cycle counts grow in the tested cases, and matrix release after each layer. |
+| `test_parallel_layers.py` | Compares reports, traces, printed text and `REPEAT_CYCLE.csv` with 1 and 3 jobs, checks `-j` values and verifies that errors and killed processes stop the run. |
 | `test_ramulator_trace.py` | Reads with a Ramulator latency trace. |
 | `test_tpu_latency.py` | Bypass mode, StableHLO input and the operator latency models. |
 | `test_torch_to_topo.py` | Topology rows, output sizes and MAC counts for PyTorch models, including function calls and attention. |
