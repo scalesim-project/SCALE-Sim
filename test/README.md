@@ -13,7 +13,7 @@ pip install -e . -r requirements-dev.txt
 pytest -n auto --dist loadgroup
 ```
 
-With PyTorch installed, the 486 tests take about 80 seconds on 4 cores with
+With PyTorch installed, the 700 tests take about 90 seconds on 4 cores with
 `pytest -n auto --dist loadgroup`.
 Plain `pytest` also works (one process). To run part of the suite, use
 `pytest test/test_invariants.py`, or select by name with `-k`, e.g. `pytest -k user_ws_gemm`.
@@ -31,6 +31,7 @@ Plain `pytest` also works (one process). To run part of the suite, use
 | `test_ofmap_bandwidth.py` | The OFMAP DRAM bandwidth estimate in `CALC` mode. |
 | `test_memory_use.py` | Checks window-independent outputs, trace writes during simulation, stable memory as cycle counts grow in the tested cases, and matrix release after each layer. |
 | `test_parallel_layers.py` | Compares reports, traces, printed text and `REPEAT_CYCLE.csv` with 1 and 3 jobs, checks `-j` values and verifies that errors and killed processes stop the run. |
+| `test_depthwise.py` | Compares cycles, utilization, access counts, every SRAM trace row and `USER` mode DRAM reads with a channel simulated alone. Also checks the TPU time model and the three MobileNet files. |
 | `test_ramulator_trace.py` | Reads with a Ramulator latency trace. |
 | `test_tpu_latency.py` | Bypass mode, StableHLO input and the operator latency models. |
 | `test_torch_to_topo.py` | Topology rows, output sizes and MAC counts for PyTorch models, including function calls and attention. |
@@ -59,7 +60,7 @@ The simulator runs are listed in `sim_cases.py`:
 
 - **Invariant cases** use tiny workloads from `test/data/` on an 8×4 array, so they cover
   partial folds and SRAM refills in a fraction of a second each. They include every
-  dataflow (WS, IS, OS) × bandwidth mode (CALC, USER) × workload (conv, GEMM), plus
+  dataflow (WS, IS, OS) × bandwidth mode (CALC, USER) × workload (conv, GEMM, depth-wise conv), plus
   sparsity, custom ifmap and filter layouts that differ per layer, and a TPU time model.
 - **Golden cases** are the five long-standing CI cases (CALC/WS conv, USER WS/IS/OS GEMM,
   sparsity). Each golden folder holds its inputs (`config.cfg`, `topology.csv`) next to

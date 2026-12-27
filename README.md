@@ -111,6 +111,14 @@ SCALE-Sim also accepts convolution layers. Each row has at least 8 values, inclu
 
 If any row has more than 6 values, SCALE-Sim reads the file as convolutions. Neither format requires `-i`. Use `-i gemm` or `-i conv` to override the input type.
 
+Use uppercase `DP` anywhere in a depth-wise layer name and keep it out of ordinary layer names. In a convolution file, `Channels` gives the channel count and `Num Filter` gives the number of filters **per channel**. This example from `topologies/conv_nets/mobilenet.csv` has 32 channels and one 3×3 filter per channel.
+
+```csv
+DP_Conv2,  112, 112,    3, 3,      32,      1,     1,
+```
+
+For a `DP` row in a GEMM file, M, N, K describe one channel (output pixels, filters per channel, filter size) and the optional fifth column gives the channel count, as in `DP_conv_1,64,1,9,8,`.
+
 Without `-t`, SCALE-Sim simulates the single GEMM layer in `topologies/GEMM_mnk/test_mnk_input.csv`.
 
 ### Simulating a PyTorch model

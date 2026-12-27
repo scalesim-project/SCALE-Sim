@@ -8,17 +8,22 @@ All notable changes to this project will be documented in this file.
 
 - Simulate a PyTorch model in one command with `python3 -m scalesim.scale --pytorch <model>`, or write just the topology file with `python3 -m scalesim.torch_to_topo <model>`. PyTorch is optional (see [requirements-torch.txt](requirements-torch.txt)). @farabimahmud requested this feature in #64. It builds on #131 by @Suyash20012000.
 - Simulate up to N layers in parallel with `-j N` or `--jobs N`. Use `-j 0` for all CPU cores. The default is still one layer at a time. @V-Run-P requested this feature in #101.
+- Simulate depth-wise convolutions in Krittika with the new `DP_conv` layer type. SCALE-Sim also recognizes depth-wise convolutions in StableHLO (`.mlir`) models.
 
 ### Changes
 
 - SCALE-Sim now writes only the reports by default. Scripts that read SRAM or DRAM traces must enable trace saving with `-s Y` on the command line or `save_disk_space=False` in Python.
 - GEMM is now the default topology format. SCALE-Sim reads a file as convolutions if any row has more than 6 values. Neither format requires `-i`. Use `-i gemm` or `-i conv` to override detection. Without `-t`, SCALE-Sim simulates the single GEMM layer in `topologies/GEMM_mnk/test_mnk_input.csv`.
+- The single-core simulator now treats a depth-wise convolution as one layer (#9, reported by @AnandS09). Each report has one row per depth-wise layer instead of one per channel. Update scripts that expect a row for each channel. With traces enabled, each depth-wise layer has one trace folder.
 
 ### Fixes
 
 - In `CALC` mode, SCALE-Sim now estimates the OFMAP DRAM bandwidth each layer needs to run without stalls. `Avg OFMAP DRAM BW` reports this estimate. Previously it reported one array row per cycle for every layer (#107, reported by @Oliverwang11). `USER` mode is unchanged.
 - `load_layer_params_from_list` no longer drops the first value (the IFMAP height) when you pass a layer as a list of values (#40, reported by @AnandS09).
 - Large layers such as the convolution in #69 no longer run out of memory. SCALE-Sim writes traces as each layer runs and frees its matrices and buffers when it finishes (#69, reported by @Angiemaster, and #53, reported by @cawayee). In the [benchmark](README_memory_analysis.md), peak memory and CPU time each fell by a factor of 4.0 (geometric means). Reports and traces are unchanged. The `double_buffered_scratchpad` attributes `ifmap_trace_matrix`, `filter_trace_matrix` and `ofmap_trace_matrix` have been removed. Use `get_ifmap_sram_trace_matrix()`, `get_filter_sram_trace_matrix()` and `get_ofmap_sram_trace_matrix()`, respectively.
+- Corrected the 13 depth-wise layers in each of the three MobileNet files in `topologies/conv_nets/`. All three now use `DP`. Previously, `mobilenet.csv` listed these layers as ordinary convolutions, and `mobilnet_paper.csv` and `mobilnet_4k.csv` listed them with one channel. Restored a missing trailing comma so SCALE-Sim can read `mobilnet_4k.csv`.
+- The StableHLO converter now reads strides and dimension positions from the file, correcting stride detection for padded convolutions and channels-last (NHWC) output sizes. It also handles grouped convolutions and previously skipped 1-D convolutions.
+- Krittika no longer stops when a layer has fewer filters than array columns or when there are more parts than filters or input rows. It excludes idle cores from the averages and from `Cores Used`.
 
 ## [Released]
 

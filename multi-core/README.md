@@ -59,11 +59,17 @@ python3 -m krittika -c multi-core/configs/krittika.cfg -t multi-core/topologies/
 ```
 
 ## *Topology file*
-The topology file is a *CSV* file with one line per layer and no header. Each line starts with the layer type (`conv`, `gemm` or `activation`) and has *no comma* at the end.
+The topology file is a *CSV* file with one line per layer and no header. Each line starts with the layer type (`conv`, `DP_conv`, `gemm` or `activation`) and has *no comma* at the end.
 
 ![topology file](https://github.com/scalesim-project/krittika/blob/main/documentation/resources/topology%20file.png "topology file")
 
 Conv and GEMM layers follow the [SCALE-Sim topology structure](https://scale-sim-project.readthedocs.io/en/latest/topology.html). Each matmul core is a systolic array of size `MatMul ArrRow` × `MatMul ArrCol` with a dataflow of `ws`, `os` or `is`.
+
+A `DP_conv` row describes a depth-wise convolution. It has the same fields as a `conv` row, with the filter count given **per channel**. This layer has 6 channels and one 3×3 filter per channel.
+
+```csv
+DP_conv, 14, 14, 3, 3, 6, 1, 1
+```
 
 For an activation layer, use `activation, <function>` with `relu`, `tanh`, `batch_norm` or `softmax`. An activation operates on the output of the preceding layer. The first layer must be a conv or GEMM layer, but an activation can follow another activation.
 
@@ -82,7 +88,11 @@ layer id, input parts, filter parts, unit, dataflow
 2, 1, 4, vector
 ```
 
-Each layer uses `input parts` × `filter parts` cores. For conv and GEMM layers, specify `matmul` and a dataflow. For activation layers, use `vector` and omit the dataflow. Krittika ignores the unit and dataflow columns for activations so older partition files still load.
+Each layer uses up to `input parts` × `filter parts` cores. For conv, `DP_conv` and GEMM layers, specify `matmul` and a dataflow. For activation layers, use `vector` and omit the dataflow. Krittika ignores the unit and dataflow columns for activations so older partition files still load.
+
+For `DP_conv`, filter parts divide the channels among cores. With 6 channels and 3 filter parts, each core runs 2 channels in sequence, with all their filters. Input parts divide the output pixels as usual. All partition strategies support `DP_conv`, and `AUTO` selects the fastest split.
+
+For all layer types, Krittika excludes cores with no work from the averages and from `Cores Used`.
 
 The other strategies (`AUTO`, `FILTER`, `IFMAP` and `CONST_DF`) choose the partition automatically.
 
