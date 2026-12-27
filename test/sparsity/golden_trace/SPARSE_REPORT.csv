@@ -1,2 +1,2 @@
 LayerID, Sparsity Representation, Original Filter Storage, New Storage (Filter+Metadata), Filter Metadata Storage, Avg FILTER Metadata SRAM BW, 
-0, ellpack_block, 34848, 18768.0, 1104.0, 0.05093425605536332,
+0, ellpack_block, 34848, 18768.0, 1104.0, 0.05097188235837296,
