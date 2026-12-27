@@ -58,15 +58,8 @@ class layouts(object):
                 elems = row.split(',')
                 if elems[-1].strip() == '':
                     elems = elems[:-1]
-                # depth-wise convolution
-                if 'DP' in elems[0].strip():
-                    for dp_layer in range(int(elems[5].strip())):
-                        layer_name = elems[0].strip() + "Channel_" + str(dp_layer)
-                        elems[5] = str(1)
-                        self.append_layout_arrays(layer_name, elems)
-                else:
-                    layer_name = elems[0].strip()
-                    self.append_layout_arrays(layer_name, elems)
+                layer_name = elems[0].strip()
+                self.append_layout_arrays(layer_name, elems)
 
         self.num_layers = len(self.layout_arrays)
         self.layout_load_flag = True

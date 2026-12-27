@@ -32,6 +32,7 @@ class topologies(object):
         self.current_topo_name = ""
         self.topo_file_name = ""
         self.topo_arrays = []
+        self.depthwise_layers = set()       # ids of the depth-wise convolutions
         self.spatio_temp_dim_arrays = []
         self.layers_calculated_hyperparams = []
         self.num_layers = 0
@@ -52,6 +53,7 @@ class topologies(object):
         self.topo_file_name = ""
         self.topo_load_flag = False
         self.topo_arrays = []
+        self.depthwise_layers = set()
         self.num_layers = 0
         self.topo_calc_hyper_param_flag = False
         self.layers_calculated_hyperparams = []
@@ -135,6 +137,11 @@ class topologies(object):
                 # Entries: Ifmap h, ifmap w, filter h, filter w, num_ch, num_filt,
                 #          stride h, stride w, N in N:M, M in N:M, batch
                 entries = [m, k, 1, k, 1, n, 1, 1, sparsity_ratio[0], sparsity_ratio[1], batch]
+                if 'DP' in layer_name:
+                    # A depth-wise convolution as a GEMM (see load_arrays_conv). The GEMMs of the
+                    # batch are its channels, which run one after the other as one layer
+                    entries[4], entries[10] = batch, 1
+                    self.depthwise_layers.add(len(self.topo_arrays))
                 self.append_topo_arrays(layer_name=layer_name, elems=entries)
 
         self.num_layers = len(self.topo_arrays)
@@ -174,15 +181,12 @@ class topologies(object):
                 elems.append(sparsity_ratio[1])
 
                 # elems[0] is the layer name; the values of the layer follow it
-                # depth-wise convolution
-                if 'DP' in elems[0].strip():
-                    for dp_layer in range(int(elems[5].strip())):
-                        layer_name = elems[0].strip() + "Channel_" + str(dp_layer)
-                        elems[5] = str(1)
-                        self.append_topo_arrays(layer_name, elems[1:])
-                else:
-                    layer_name = elems[0].strip()
-                    self.append_topo_arrays(layer_name, elems[1:])
+                layer_name = elems[0].strip()
+                # A depth-wise convolution has 'DP' in its name. Each channel has its own
+                # filters, and the number of filters in the file is the one per channel
+                if 'DP' in layer_name:
+                    self.depthwise_layers.add(len(self.topo_arrays))
+                self.append_topo_arrays(layer_name, elems[1:])
 
         self.num_layers = len(self.topo_arrays)
         self.topo_load_flag = True
@@ -315,7 +319,7 @@ class topologies(object):
         if not self.topo_load_flag:
             self.load_arrays(topofilename)
         self.layers_calculated_hyperparams = []
-        for array in self.topo_arrays:
+        for layer_id, array in enumerate(self.topo_arrays):
             ifmap_h = array[1]
             ifmap_w = array[2]
             filt_h = array[3]
@@ -327,7 +331,7 @@ class topologies(object):
             ofmap_h = int(math.ceil((ifmap_h - filt_h + stride_h) / stride_h))
             ofmap_w = int(math.ceil((ifmap_w - filt_w + stride_w) / stride_w))
             num_mac = ofmap_h * ofmap_w * filt_h * filt_w * num_ch * num_filt
-            window_size = filt_h * filt_w * num_ch
+            window_size = filt_h * filt_w * num_ch // self.get_layer_num_groups(layer_id)
             entry = [ofmap_h, ofmap_w, num_mac, window_size]
             self.layers_calculated_hyperparams.append(entry)
         self.topo_calc_hyper_param_flag = True
@@ -337,6 +341,9 @@ class topologies(object):
         """
         Method to calculate spatio-temporal parameters (S_r, S_c and T) based on the dataflow.
         (Refer the scalesim paper for more info)
+
+        The channels of a depth-wise convolution run one after the other (see
+        get_layer_num_groups). These are the parameters of one of them.
         """
         s_row = -1
         s_col = -1
@@ -344,7 +351,7 @@ class topologies(object):
         if self.topo_calc_hyper_param_flag:
             num_filt  = self.get_layer_num_filters(layer_id= layer_id)
             num_ofmap = self.get_layer_num_ofmap_px(layer_id=layer_id)
-            num_ofmap = int(num_ofmap / num_filt)
+            num_ofmap = num_ofmap // (num_filt * self.get_layer_num_groups(layer_id))
             window_sz = self.get_layer_window_size(layer_id=layer_id)
             if df == 'os':
                 s_row = num_ofmap
@@ -382,6 +389,8 @@ class topologies(object):
         """
         Method to get M, N and K parameters for all the layers. These are GEMM parameters in which
         an input matrix of dimensions MxN is multiplied to a filter matrix of dimensions NxK.
+        M is the number of ofmap elements of the whole layer, over all of its filters and, for a
+        depth-wise convolution, all of its channels.
         """
         if not self.topo_calc_hyper_param_flag:
             self.topo_calc_hyperparams(self.topo_file_name)
@@ -475,6 +484,16 @@ class topologies(object):
         return layer_params[5]
 
     #
+    def get_layer_num_groups(self, layer_id=0):
+        """
+        Method to get the number of parts of the layer that run one after the other on the array.
+        It is the number of channels for a depth-wise convolution: each channel has its own
+        filters, and a systolic array adds up all the channels that it gets at the same time. Any
+        other layer has one part.
+        """
+        return self.get_layer_num_channels(layer_id) if layer_id in self.depthwise_layers else 1
+
+    #
     def get_layer_strides(self, layer_id=0):
         """
         Method to get the strides of the layer if available. If not, print an error message.
@@ -500,7 +519,7 @@ class topologies(object):
     def get_layer_window_size(self, layer_id=0):
         """
         Method to get the convolution window size of the layer if available. If not, print an error
-        message.
+        message. It is the number of filter elements per ofmap pixel.
         """
         if not (self.topo_load_flag or self.num_layers - 1 < layer_id):
             print("ERROR: topologies.get_layer_num_filter: Invalid layer id")
@@ -520,7 +539,7 @@ class topologies(object):
         if not self.topo_calc_hyper_param_flag:
             self.topo_calc_hyperparams()
         layer_calc_params = self.layers_calculated_hyperparams[layer_id]
-        num_filters = self.get_layer_num_filters(layer_id)
+        num_filters = self.get_layer_num_filters(layer_id) * self.get_layer_num_groups(layer_id)
         num_ofmap_px = layer_calc_params[0] * layer_calc_params[1] * num_filters
         return num_ofmap_px
 

@@ -11,6 +11,7 @@ BASE_CONFIG = "test/data/base.cfg"
 WORKLOADS = {  # name -> (topology, uses the M, N, K format)
     "conv": ("test/data/conv_small.csv", False),
     "gemm": ("test/data/gemm_small.csv", True),
+    "depthwise": ("test/data/conv_depthwise.csv", False),
 }
 
 
@@ -30,35 +31,36 @@ def _variant(dataflow, bandwidth_mode, workload, extra=(), name=None):
 MATRIX_CASES = [_variant(dataflow, mode, workload)
                 for dataflow in ("ws", "is", "os")
                 for mode in ("CALC", "USER")
-                for workload in ("conv", "gemm")]
+                for workload in ("conv", "gemm", "depthwise")]
+
+# Row-wise N:M sparsity with ELLPACK-block compression.
+SPARSITY = (("run_presets", "InterfaceBandwidth", "USER"),
+            ("sparsity", "SparsitySupport", "true"),
+            ("sparsity", "OptimizedMapping", "true"))
+
+# Custom on-chip layouts for ifmap and filter (SRAM banks and bank conflicts), with a
+# different layout for each layer. One SRAM line holds IfmapSRAMBankBandwidth (16) ifmap
+# words or FilterSRAMBankBandwidth (8) filter words, as set in base.cfg.
+CUSTOM_LAYOUTS = (("architecture_presets", "Dataflow", "os"),
+                  ("run_presets", "InterfaceBandwidth", "USER"),
+                  ("layout", "IfmapCustomLayout", "True"),
+                  ("layout", "FilterCustomLayout", "True"),
+                  # With base.cfg's 1 kB SRAMs these cases refill so often that they take
+                  # seconds instead of a fraction of one.
+                  ("architecture_presets", "IfmapSramSzkB", "16"),
+                  ("architecture_presets", "FilterSramSzkB", "16"))
 
 FEATURE_CASES = [
-    # Row-wise N:M sparsity with ELLPACK-block compression.
-    SimCase(
-        name="sparse-ws-USER-conv",
-        config=BASE_CONFIG,
-        topology="test/data/conv_sparse.csv",
-        overrides=(("run_presets", "InterfaceBandwidth", "USER"),
-                   ("sparsity", "SparsitySupport", "true"),
-                   ("sparsity", "OptimizedMapping", "true")),
-    ),
-    # Custom on-chip layouts for ifmap and filter (SRAM banks and bank conflicts), with a
-    # different layout for each layer. One SRAM line holds IfmapSRAMBankBandwidth (16) ifmap
-    # words or FilterSRAMBankBandwidth (8) filter words, as set in base.cfg.
-    SimCase(
-        name="layout-os-USER-conv",
-        config=BASE_CONFIG,
-        topology="test/data/conv_layout.csv",
-        layout="test/data/layout_small.csv",
-        overrides=(("architecture_presets", "Dataflow", "os"),
-                   ("run_presets", "InterfaceBandwidth", "USER"),
-                   ("layout", "IfmapCustomLayout", "True"),
-                   ("layout", "FilterCustomLayout", "True"),
-                   # With base.cfg's 1 kB SRAMs this case refills so often that it takes
-                   # seconds instead of a fraction of one.
-                   ("architecture_presets", "IfmapSramSzkB", "16"),
-                   ("architecture_presets", "FilterSramSzkB", "16")),
-    ),
+    SimCase(name="sparse-ws-USER-conv", config=BASE_CONFIG,
+            topology="test/data/conv_sparse.csv", overrides=SPARSITY),
+    SimCase(name="sparse-ws-USER-depthwise", config=BASE_CONFIG,
+            topology="test/data/conv_depthwise.csv", overrides=SPARSITY),
+    SimCase(name="layout-os-USER-conv", config=BASE_CONFIG,
+            topology="test/data/conv_layout.csv", layout="test/data/layout_small.csv",
+            overrides=CUSTOM_LAYOUTS),
+    SimCase(name="layout-os-USER-depthwise", config=BASE_CONFIG,
+            topology="test/data/conv_depthwise.csv", layout="test/data/layout_depthwise.csv",
+            overrides=CUSTOM_LAYOUTS),
     # TPU time model: TIME_REPORT in microseconds instead of cycles.
     _variant("ws", "CALC", "conv", name="tpuv6e-ws-CALC-conv",
              extra=(("run_presets", "TimeLinearModel", "TPUv6e"),)),

@@ -11,7 +11,7 @@ from scalesim.compute.compression import compression as cp
 from scalesim.scale_config import scale_config as cfg
 from scalesim.topology_utils import topologies as topo
 from scalesim.layout_utils import layouts as layout
-from scalesim.compute.demand_stream import array_order
+from scalesim.compute.demand_stream import array_order, group_order, repeated_stream
 from scalesim.compute.operand_matrix import operand_matrix as opmat
 from scalesim.compute.systolic_compute_os import systolic_compute_os
 from scalesim.compute.systolic_compute_ws import systolic_compute_ws
@@ -43,6 +43,9 @@ class single_layer_sim:
 
         self.sparsity_ratio_N = 1
         self.sparsity_ratio_M = 1
+
+        # Parts that run one after the other: the channels of a depth-wise convolution
+        self.num_groups = 1
 
         # Compression
         self.compression = cp()
@@ -157,6 +160,7 @@ class single_layer_sim:
 
         self.sparsity_ratio_N, self.sparsity_ratio_M = \
             self.topo.get_layer_sparsity_ratio(self.layer_id)
+        self.num_groups = self.topo.get_layer_num_groups(self.layer_id)
 
         self.params_set_flag = True
 
@@ -192,9 +196,9 @@ class single_layer_sim:
                                                                            filter_op_mat,
                                                                            self.sparsity_ratio_M)
 
-            self.original_filter_size += original_storage
-            self.new_filter_size += new_storage
-            self.metadata_reads += metadata_storage
+            self.original_filter_size += original_storage * self.num_groups
+            self.new_filter_size += new_storage * self.num_groups
+            self.metadata_reads += metadata_storage * self.num_groups
     # END of metadata calculation
 
     #
@@ -208,7 +212,8 @@ class single_layer_sim:
 
         # 1. Setup and the get the demand from compute system
 
-        # 1.1 Get the operand matrices
+        # 1.1 Get the operand matrices. For a depth-wise convolution, these and the compute
+        # system are for the first channel. The other channels only have other addresses
         ifmap_op_mat, filter_op_mat, ofmap_op_mat = self.op_mat_obj.get_operands()
 
         # 1.2 Calculate the storage occupied by filter and its metadata
@@ -236,6 +241,10 @@ class single_layer_sim:
         ifmap_prefetch_order, filter_prefetch_order = None, None
         if self.config.use_user_dram_bandwidth():
             ifmap_prefetch_order, filter_prefetch_order = self.compute_system.get_prefetch_orders()
+            if self.num_groups > 1:
+                ifmap_step, filter_step, _ = self.op_mat_obj.get_group_address_steps()
+                ifmap_prefetch_order = group_order(ifmap_prefetch_order, ifmap_step)
+                filter_prefetch_order = group_order(filter_prefetch_order, filter_step)
 
         # 1.4 Get the customed layout for ifmap and filter when it's being specified.
         if self.using_ifmap_custom_layout:
@@ -249,10 +258,14 @@ class single_layer_sim:
         # time while the memory system services it; the matrices of a large layer do not fit in
         # memory
         demand = self.compute_system.get_demand_stream()
+        if self.num_groups > 1:
+            demand = repeated_stream(demand, self.num_groups,
+                                     self.op_mat_obj.get_group_address_steps())
 
         # 1.6 Get PE action counts for Accelergy energy estimation
         self.ifmap_write_action_count, self.ifmap_read_action_count, self.filter_write_action_count, self.filter_read_action_count, \
-            self.ofmap_write_action_count, self.ofmap_read_action_count = self.compute_system.get_pe_action_count()
+            self.ofmap_write_action_count, self.ofmap_read_action_count = \
+            (count * self.num_groups for count in self.compute_system.get_pe_action_count())
         #print('DEBUG: Compute operations done')
         # 2. Setup the memory system and run the demands through it to find any memory bottleneck and generate traces
 
@@ -434,9 +447,9 @@ class single_layer_sim:
         self.compute_util = self.compute_system.get_avg_compute_utilization() * 100
 
         # BW report
-        self.ifmap_sram_reads = self.compute_system.get_ifmap_requests()
-        self.filter_sram_reads = self.compute_system.get_filter_requests()
-        self.ofmap_sram_writes = self.compute_system.get_ofmap_requests()
+        self.ifmap_sram_reads = self.compute_system.get_ifmap_requests() * self.num_groups
+        self.filter_sram_reads = self.compute_system.get_filter_requests() * self.num_groups
+        self.ofmap_sram_writes = self.compute_system.get_ofmap_requests() * self.num_groups
         self.avg_ifmap_sram_bw = self.ifmap_sram_reads / self.total_cycles
 
         self.avg_filter_sram_bw = self.filter_sram_reads / self.total_cycles

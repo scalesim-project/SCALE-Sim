@@ -56,7 +56,7 @@ def small_net():
 SMALL_NET_ROWS = [
     ["conv1", 18, 18, 3, 3, 3, 8, 1],          # 16 + 2 x 1 padding
     ["conv2", 19, 19, 5, 5, 8, 16, 2],         # reads 19 of the 20 padded rows and columns
-    ["DP_depthwise", 10, 10, 3, 3, 16, 1, 1],  # SCALE-Sim: one layer per channel
+    ["DP_depthwise", 10, 10, 3, 3, 16, 1, 1],
     ["grouped_group0", 10, 10, 3, 3, 4, 8, 1],
     ["grouped_group1", 10, 10, 3, 3, 4, 8, 1],
     ["grouped_group2", 10, 10, 3, 3, 4, 8, 1],
@@ -129,10 +129,9 @@ def test_scalesim_computes_the_pytorch_output_sizes_and_macs(tmp_path):
     layers = scalesim_layers(tmp_path / "small.csv")
     sizes = [(name, height, width) for name, height, width, _ in layers]
     assert sizes[:2] == [("conv1", 16, 16), ("conv2", 8, 8)]
-    # The depthwise row is one SCALE-Sim layer per channel
-    assert sizes[2:18] == [(f"DP_depthwiseChannel_{channel}", 8, 8) for channel in range(16)]
-    assert sizes[18:22] == [(f"grouped_group{group}", 8, 8) for group in range(4)]
-    assert sizes[22:] == [("fc1", 1, 1), ("fc2", 1, 1)]
+    assert sizes[2] == ("DP_depthwise", 8, 8)
+    assert sizes[3:7] == [(f"grouped_group{group}", 8, 8) for group in range(4)]
+    assert sizes[7:] == [("fc1", 1, 1), ("fc2", 1, 1)]
     assert sum(macs for *_, macs in layers) == pytorch_macs(model, torch.zeros(1, 3, 16, 16))
 
 
@@ -145,7 +144,7 @@ def test_generated_topology_runs_in_scalesim(tmp_path):
     result = harness.run_case(case, tmp_path / "run", save_traces=False)
     compute = result.records("COMPUTE_REPORT.csv")
     layers = harness.topology_layers(case)
-    assert len(compute) == len(layers) == 24
+    assert len(compute) == len(layers) == len(SMALL_NET_ROWS)
     pes = 8 * 4  # the array of test/data/base.cfg
     for row, layer in zip(compute, layers):
         done = row["Overall Util %"] / 100 * row["Total Cycles"] * pes

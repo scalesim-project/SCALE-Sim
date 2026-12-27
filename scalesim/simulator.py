@@ -225,7 +225,8 @@ class simulator:
         arr_row, arr_col = self.conf.get_array_dims()
         s_row, s_col, t_time = self.topo.get_spatiotemporal_dims(layer_id=layer_id,
                                                                  df=self.conf.get_dataflow())
-        return math.ceil(s_row / arr_row) * math.ceil(s_col / arr_col) * \
+        return self.topo.get_layer_num_groups(layer_id) * \
+            math.ceil(s_row / arr_row) * math.ceil(s_col / arr_col) * \
             (t_time + 2 * arr_row + arr_col)
 
     #

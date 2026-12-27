@@ -5,10 +5,12 @@ Simple StableHLO MLIR files for testing the SCALE-Sim converter.
 ## Files
 
 ### simple_conv.mlir
-Three convolution operations:
+
+The model has three convolution operations.
+
 - Conv1: 224x224 → 112x112, 3→64 channels, 7x7 filter, stride 2
-- Conv2: 112x112 → 112x112, 64→64 channels, 3x3 filter, stride 1  
-- Conv3: 112x112 → 54x54, 64→128 channels, 3x3 filter, stride 2
+- Conv2: 112x112 → 112x112, 64→64 channels, 3x3 filter, stride 1
+- Conv3: 112x112 → 56x56, 64→128 channels, 3x3 filter, stride 2
 
 ### simple_matmul.mlir
 Three matrix multiplications using `stablehlo.dot`:
@@ -58,8 +60,14 @@ python3 -m scalesim.stablehlo_converter \
 
 ## Expected Results
 
+The converter writes a depth-wise convolution as one `DP` layer. For other grouped convolutions, SCALE-Sim runs one GEMM per group in sequence within a single layer.
+
+The converter uses GEMM format if the model contains a matrix multiplication, a grouped convolution that is not depth-wise or a convolution with different strides along the two spatial dimensions. Otherwise, it uses convolution format and includes padding in the IFMAP size.
+
 ### simple_conv.mlir
-Should convert to 3 convolution layers in GEMM format (MNK):
+
+Should convert to 3 layers in convolution format.
+
 - Layer 0: Conv 7x7, 3→64 channels
 - Layer 1: Conv 3x3, 64→64 channels
 - Layer 2: Conv 3x3, 64→128 channels

@@ -12,6 +12,8 @@ has to exist as a whole:
 - 'demand_stream' puts the folds of the three operands together and hands out windows of cycles.
 - 'prefetch_order' is the list of the addresses of an operand in the order in which they are
   prefetched, and computes any part of it.
+- 'repeated_stream' and 'group_order' are the same for a depth-wise convolution, which runs one
+  channel after the other.
 """
 
 from array import array
@@ -255,6 +257,7 @@ class demand_stream:
         self.filter_folds = filter_folds
         self.ofmap_folds = ofmap_folds
         self.num_rows = sum(fold.num_rows for fold in ofmap_folds)
+        self.rows_per_group = self.num_rows     # One group (see repeated_stream)
 
     #
     @classmethod
@@ -463,6 +466,84 @@ class array_order:
         Method to get the addresses at indices start to stop - 1.
         """
         return self._elems[start:stop]
+
+
+def _shift(addresses, distance):
+    """
+    Function to add a distance to addresses, but not to null requests (-1).
+    """
+    return np.where(addresses == -1, -1, addresses + distance) if distance else addresses
+
+
+class repeated_stream:
+    """
+    The demand of a layer whose groups run one after the other, such as the channels of a
+    depth-wise convolution. All groups have the demand of the first one, at other addresses.
+    """
+    #
+    def __init__(self, stream, num_groups, address_steps, first_group=0):
+        """
+        'stream' is the demand_stream of the first group of the layer. 'address_steps' has the
+        distance between the addresses of two consecutive groups for the IFMAP, the filter and the
+        OFMAP. In the multi-core simulator, a core runs 'num_groups' groups from 'first_group' on.
+        """
+        self.stream = stream
+        self.num_groups = num_groups
+        self.address_steps = address_steps
+        self.first_group = first_group
+        self.num_rows = num_groups * stream.num_rows
+        self.rows_per_group = stream.num_rows
+
+    #
+    def windows(self):
+        """
+        Method to go through the layer in windows, as with a demand_stream.
+        """
+        for group in range(self.first_group, self.first_group + self.num_groups):
+            for window in self.stream.windows():
+                yield tuple(_shift(rows, group * step)
+                            for rows, step in zip(window, self.address_steps))
+
+    #
+    def ofmap_writes_per_cycle(self):
+        """
+        Method to get the number of OFMAP writes in each cycle of the layer, as 'cycle_counts'.
+        """
+        return cycle_counts(self.stream.ofmap_writes_per_cycle().fold_counts * self.num_groups)
+
+
+class group_order:
+    """
+    The prefetch order of one operand for one group of such a layer, with the methods of
+    'prefetch_order'. It is the order of the first group, at other addresses.
+    """
+    #
+    def __init__(self, order, address_step, first_group=0, group=0):
+        """
+        'order' is the prefetch order of the first group of the layer, and 'address_step' the
+        distance between the addresses of two consecutive groups. 'group' is counted from
+        'first_group' on, as in 'repeated_stream'.
+        """
+        self.order = order
+        self.address_step = address_step
+        self.first_group = first_group
+        self.group = group
+        self.size = order.size
+
+    #
+    def of_group(self, group):
+        """
+        Method to get the prefetch order of another group.
+        """
+        return group_order(self.order, self.address_step, self.first_group, group)
+
+    #
+    def read(self, start, stop):
+        """
+        Method to get the addresses at indices start to stop - 1.
+        """
+        return _shift(self.order.read(start, stop),
+                      (self.first_group + self.group) * self.address_step)
 
 
 def order_windows(order):

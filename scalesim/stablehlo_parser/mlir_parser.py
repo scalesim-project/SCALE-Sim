@@ -14,11 +14,12 @@ class StableHLOParser:
     """Parse a StableHLO MLIR module and extract OpInfo records."""
 
     _ir_context = None
+    # e.g. stablehlo.conv<[b, 0, 1, f]x[0, 1, i, o]->[b, 0, 1, f]>
     _conv_dim_number_re = re.compile(
-        r"stablehlo\.conv\s*<\s*(\[\s*([fb01])\s*,\s*([fb01])\s*,\s*([fb01])\s*,\s*([fb01])\s*\])\s*x\s*"
-        r"(\[\s*([io01])\s*,\s*([io01])\s*,\s*([io01])\s*,\s*([io01])\s*\])\s*->\s*"
-        r"(\[\s*([fb01])\s*,\s*([fb01])\s*,\s*([fb01])\s*,\s*([fb01])\s*\])>"
+        r"stablehlo\.conv\s*<\s*\[([^\]]*)\]\s*x\s*\[([^\]]*)\]\s*->\s*\[([^\]]*)\]\s*>"
     )
+    _conv_dim_names = {"b": "batch_dimension", "f": "feature_dimension",
+                       "i": "input_feature_dimension", "o": "output_feature_dimension"}
 
     @staticmethod
     def get_ir_context():
@@ -127,24 +128,16 @@ class StableHLOParser:
         elif "stablehlo.convolution" in name and hasattr(op, "dimension_numbers"):
             dim_numbers_match = self._conv_dim_number_re.search(str(op.dimension_numbers))
             if dim_numbers_match:
-                dim_map = {"lhs": {}, "rhs": {}, "out": {}}
-                for dim_type, offset in zip(list(dim_map.keys()), (0, 5, 10)):
-                    for element, dim in enumerate(
-                        dim_numbers_match.group(2 + offset, 3 + offset, 4 + offset, 5 + offset)
-                    ):
-                        if dim == "0":
-                            dim_map[dim_type]["0_dimension"] = element
-                        elif dim == "1":
-                            dim_map[dim_type]["1_dimension"] = element
-                        elif dim == "f" and dim_type in ["lhs", "out"]:
-                            dim_map[dim_type]["feature_dimension"] = element
-                        elif dim == "b" and dim_type in ["lhs", "out"]:
-                            dim_map[dim_type]["batch_dimension"] = element
-                        elif dim == "i" and dim_type in ["rhs"]:
-                            dim_map[dim_type]["input_feature_dimension"] = element
-                        elif dim == "o" and dim_type in ["rhs"]:
-                            dim_map[dim_type]["output_feature_dimension"] = element
-                extra["dimension_numbers"] = dim_map
+                # Spatial dimensions are called "0_dimension", "1_dimension", ...
+                extra["dimension_numbers"] = {
+                    dim_type: {self._conv_dim_names.get(dim.strip(), f"{dim.strip()}_dimension"): idx
+                               for idx, dim in enumerate(dims.split(","))}
+                    for dim_type, dims in zip(("lhs", "rhs", "out"), dim_numbers_match.groups())
+                }
+            if "window_strides" in op.attributes:
+                extra["window_strides"] = [int(i) for i in op.attributes["window_strides"]]
+            if "feature_group_count" in op.attributes:
+                extra["feature_group_count"] = int(op.attributes["feature_group_count"].value)
 
         elif "stablehlo.custom_call" in name:
             if hasattr(op, "call_target_name"):

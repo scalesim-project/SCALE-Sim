@@ -112,6 +112,8 @@ def _layer_mnk(topo_obj, lid):
         M_true = (#ofmap elements) / N = ofmap_h * ofmap_w
     K stays the window size (R*S*C for conv; the contraction dim for gemm) and N
     the filter count. Verified against the cycle-accurate path (see module test).
+    For a depth-wise convolution, M covers the ofmap pixels of all channels, which
+    run one after the other.
     """
     M_tot, N, K = topo_obj.get_transformed_mnk_dimensions()[lid]
     M = M_tot // N if N else M_tot
@@ -158,12 +160,14 @@ def run_bypass(config_obj, topo_obj, top_path, gemm_mode=False, verbose=True,
         # ordinary GEMMs. SCALE-Sim's cycle model is NON-batch -> we model ONE per-head
         # GEMM, then scale to the whole batched op below (x batch x level-2 reduction).
         batch = topo_obj.get_layer_batch(lid) if hasattr(topo_obj, 'get_layer_batch') else 1
-        per_head_cyc = closed_form_cycles(M, N, K, arr_h, arr_w)
+        # The channels of a depth-wise convolution are GEMMs that run one after the other
+        groups = topo_obj.get_layer_num_groups(lid)
+        per_head_cyc = groups * closed_form_cycles(M // groups, N, K, arr_h, arr_w)
 
         # analytical memory roofline: total = max(compute, mem); stall = the excess
         if memory_bw:
-            mc = mem_cycles(M, N, K, memory_bw, sram_bytes=sram_bytes,
-                            arr_h=arr_h, arr_w=arr_w)
+            mc = groups * mem_cycles(M // groups, N, K, memory_bw, sram_bytes=sram_bytes,
+                                     arr_h=arr_h, arr_w=arr_w)
             cyc1 = int(max(per_head_cyc, mc))
             stall = max(0, cyc1 - per_head_cyc) * batch
         else:
