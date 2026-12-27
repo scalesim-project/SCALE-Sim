@@ -8,6 +8,11 @@ All notable changes to this project will be documented in this file.
 
 - Simulate a PyTorch model in one command with `python3 -m scalesim.scale --pytorch <model>`, or write just the topology file with `python3 -m scalesim.torch_to_topo <model>`. PyTorch is optional (see [requirements-torch.txt](requirements-torch.txt)). @farabimahmud requested this feature in #64. It builds on #131 by @Suyash20012000.
 
+### Changes
+
+- SCALE-Sim now writes only the reports by default. Scripts that read SRAM or DRAM traces must enable trace saving with `-s Y` on the command line or `save_disk_space=False` in Python.
+- GEMM is now the default topology format. SCALE-Sim reads a file as convolutions if any row has more than 6 values. Neither format requires `-i`. Use `-i gemm` or `-i conv` to override detection. Without `-t`, SCALE-Sim simulates the single GEMM layer in `topologies/GEMM_mnk/test_mnk_input.csv`.
+
 ### Fixes
 
 - In `CALC` mode, SCALE-Sim now estimates the OFMAP DRAM bandwidth each layer needs to run without stalls. `Avg OFMAP DRAM BW` reports this estimate. Previously it reported one array row per cycle for every layer (#107, reported by @Oliverwang11). `USER` mode is unchanged.

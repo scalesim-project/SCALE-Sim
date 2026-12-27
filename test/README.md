@@ -13,7 +13,7 @@ pip install -e . -r requirements-dev.txt
 pytest -n auto --dist loadgroup
 ```
 
-With PyTorch installed, the 471 tests take about 75 seconds on 4 cores with
+With PyTorch installed, the 486 tests take about 80 seconds on 4 cores with
 `pytest -n auto --dist loadgroup`.
 Plain `pytest` also works (one process). To run part of the suite, use
 `pytest test/test_invariants.py`, or select by name with `-k`, e.g. `pytest -k user_ws_gemm`.
@@ -24,10 +24,10 @@ Plain `pytest` also works (one process). To run part of the suite, use
 | --- | --- |
 | `test_invariants.py` | General rules every run must satisfy, whatever the numbers (listed below). |
 | `test_golden.py` | Every report and trace of the golden cases, compared value by value with the files stored in their golden folders. |
-| `test_cli.py` | `python -m scalesim.scale` runs and writes its reports. |
+| `test_cli.py` | `python -m scalesim.scale` runs and writes its reports, uses the default topology when `-t` is omitted, and saves traces only with `-s Y`. |
 | `test_harness.py` | The comparison code itself: it must fail when outputs differ or are missing. |
 | `test_read_buffer_stall_accounting.py` | Unit test for the read buffer's stall accounting. |
-| `test_utilities.py` | The report loader, `get_total_cycles()` and whether every file in `configs/` loads. |
+| `test_utilities.py` | The report loader, `get_total_cycles()`, whether every file in `configs/` loads, input type detection and the Python defaults. |
 | `test_ofmap_bandwidth.py` | The OFMAP DRAM bandwidth estimate in `CALC` mode. |
 | `test_memory_use.py` | Checks window-independent outputs, trace writes during simulation, stable memory as cycle counts grow in the tested cases, and matrix release after each layer. |
 | `test_ramulator_trace.py` | Reads with a Ramulator latency trace. |
@@ -63,7 +63,7 @@ The simulator runs are listed in `sim_cases.py`:
 - **Golden cases** are the five long-standing CI cases (CALC/WS conv, USER WS/IS/OS GEMM,
   sparsity). Each golden folder holds its inputs (`config.cfg`, `topology.csv`) next to
   the expected outputs (`*_REPORT.csv` and `layer0/*_TRACE.csv`), so you can rerun or
-  inspect any of them by hand.
+  inspect any of them by hand. Add `-s Y` when rerunning a case to save its traces.
 
 How values are compared: whole numbers (cycles, counts, addresses) must match exactly;
 fractions (utilization, bandwidth) must match within a relative 1e-9, which absorbs float
