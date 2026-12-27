@@ -21,11 +21,14 @@ import numpy as np
 import pytest
 
 import sim_harness as harness
+from scalesim.latency_model.calibration.bypass_compute import closed_form_cycles
 from scalesim.latency_model.op_model import OpLatencyModel, load_models
 from scalesim.scale_sim import scalesim
+from scalesim.topology_utils import topologies
 from sim_cases import INVARIANT_CASES
 
-WS_CALC_CASES = [c for c in INVARIANT_CASES if c.name in ("ws-CALC-gemm", "ws-CALC-conv")]
+WS_CALC_CASES = [c for c in INVARIANT_CASES
+                 if c.name in ("ws-CALC-gemm", "ws-CALC-conv", "ws-CALC-depthwise")]
 MODEL_ROOT = harness.REPO_ROOT / "scalesim/latency_model/ml_model"
 GENERATIONS = ["tpuv4", "tpuv6e"]
 
@@ -48,7 +51,7 @@ def test_bypass_mode_matches_the_simulator(case, simulate, tmp_path):
     """Bypass mode's closed-form cycle count equals the cycle-accurate Total Cycles.
 
     It models the weight-stationary dataflow without memory stalls, so it is compared on
-    WS cases in CALC mode, for conv and GEMM layers with partial folds.
+    WS cases in CALC mode, for conv, depth-wise and GEMM layers with partial folds.
     """
     simulated = simulate(case).records("COMPUTE_REPORT.csv")
     config_path = tmp_path / "config.cfg"
@@ -65,9 +68,9 @@ def test_bypass_mode_matches_the_simulator(case, simulate, tmp_path):
     assert all(row["Stall Cycles"] == 0 for row in bypass)
 
 
-def run_stablehlo(tmp_path, extra_args=()):
+def run_stablehlo(tmp_path, extra_args=(), model="test/data/cnn_relu_pool.mlir"):
     command = [sys.executable, "-m", "scalesim.scale", "-c", "configs/tpuv4.cfg",
-               "-t", "test/data/cnn_relu_pool.mlir", "-p", str(tmp_path / "out"), *extra_args]
+               "-t", str(model), "-p", str(tmp_path / "out"), *extra_args]
     completed = subprocess.run(command, cwd=harness.REPO_ROOT, capture_output=True, text=True,
                                timeout=900, check=False,
                                env={**os.environ, "TQDM_DISABLE": "1"})
@@ -107,6 +110,118 @@ def test_stablehlo_model_gets_layer_and_operator_latencies(tmp_path, mode):
     listed = sum(float(row["single_op_us"]) for row in rows[:-1] if row["single_op_us"])
     assert float(total["single_op_us"]) == pytest.approx(listed, rel=1e-6)
     assert float(total["tuned_us"]) > 0
+
+
+def convolution(name, operands, shapes, stride=(1, 1), pad=(0, 0), groups=1, layout="NCHW"):
+    """One convolution in StableHLO. `shapes` are given in the order of PyTorch (NCHW for the
+    input and the output, OIHW for the filter) and written in the given layout."""
+    dims = {1: "0", 2: "0, 1"}[len(stride)]
+    images, filters = f"b, f, {dims}", f"o, i, {dims}"
+    if layout == "NHWC":                                # the usual layout of JAX models
+        shapes = [(s[0], *s[2:], s[1]) if i != 1 else (*s[2:], s[1], s[0])
+                  for i, s in enumerate(shapes)]
+        images, filters = f"b, {dims}, f", f"{dims}, i, o"
+    types = ["tensor<" + "x".join(str(d) for d in shape) + "xf32>" for shape in shapes]
+    padding = ", ".join(f"[{p}, {p}]" for p in pad)
+    return (f"    %{name} = stablehlo.convolution({operands}) "
+            f"dim_numbers = [{images}]x[{filters}]->[{images}], "
+            f"window = {{stride = {list(stride)}, pad = [{padding}]}} "
+            f"{{batch_group_count = 1 : i64, feature_group_count = {groups} : i64}} "
+            f": ({types[0]}, {types[1]}) -> {types[2]}\n"), types
+
+
+def write_model(path, layers, layout, dense=False):
+    """A StableHLO model of convolutions that follow each other, optionally with a dense layer."""
+    body, arguments, previous = "", [], "%image"
+    for index, layer in enumerate(layers):
+        text, types = convolution(f"c{index}", f"{previous}, %w{index}", layout=layout, **layer)
+        body, previous = body + text, f"%c{index}"
+        arguments += [f"%image: {types[0]}"] * (index == 0) + [f"%w{index}: {types[1]}"]
+    result = types[2]
+    if dense:
+        size = int(np.prod(layers[-1]["shapes"][2]))
+        body += f"    %flat = stablehlo.reshape {previous} : ({result}) -> tensor<1x{size}xf32>\n"
+        body += (f"    %fc = stablehlo.dot_general %flat, %wd, contracting_dims = [1] x [0] : "
+                 f"(tensor<1x{size}xf32>, tensor<{size}x10xf32>) -> tensor<1x10xf32>\n")
+        arguments.append(f"%wd: tensor<{size}x10xf32>")
+        previous, result = "%fc", "tensor<1x10xf32>"
+    path.write_text("module @model {\n  func.func public @main(" + ", ".join(arguments)
+                    + f") -> {result} {{\n{body}    return {previous} : {result}\n  }}\n}}\n",
+                    encoding="utf-8")
+    return path
+
+
+# The start of MobileNet: a convolution, a depth-wise and a 1x1 convolution
+MOBILENET_BLOCK = (
+    {"shapes": [(1, 3, 32, 32), (8, 3, 3, 3), (1, 8, 16, 16)], "stride": (2, 2), "pad": (1, 1)},
+    {"shapes": [(1, 8, 16, 16), (8, 1, 3, 3), (1, 8, 8, 8)], "stride": (2, 2), "pad": (1, 1),
+     "groups": 8},
+    {"shapes": [(1, 8, 8, 8), (12, 8, 1, 1), (1, 12, 8, 8)]},
+)
+
+
+@pytest.mark.parametrize("mode", ["bypass", "cycle-accurate"])
+@pytest.mark.parametrize("dense", [False, True], ids=["conv-format", "gemm-format"])
+@pytest.mark.parametrize("layout", ["NCHW", "NHWC"])
+def test_stablehlo_model_with_a_depthwise_convolution(tmp_path, layout, dense, mode):
+    """A depth-wise convolution of a StableHLO model is one layer, whose channels run one after
+    the other (issue #9, requested by AnandS09).
+
+    A model with a dense layer is converted to GEMMs, any other one to convolutions. The
+    converter reads the stride and the position of the dimensions from the file.
+    """
+    need_tpu_packages()
+    model = write_model(tmp_path / "block.mlir", MOBILENET_BLOCK, layout, dense)
+    _, times = run_stablehlo(tmp_path, ["-b"] if mode == "bypass" else [], model)
+
+    rows = (tmp_path / "out" / "block_converted_topology.csv").read_text().splitlines()[1:]
+    if dense:                                           # name, M, N, K, channels
+        assert rows == ["conv_0,256,8,27,1,", "DP_conv_1,64,1,9,8,", "conv_2,64,12,8,1,",
+                        "gemm_4,1,10,768,1,"]
+    else:
+        assert rows == ["conv_0, 33, 33, 3, 3, 3, 8, 2,", "DP_conv_1, 17, 17, 3, 3, 8, 1, 2,",
+                        "conv_2, 8, 8, 1, 1, 8, 12, 1,"]
+
+    (report,) = (tmp_path / "out").glob("*/COMPUTE_REPORT.csv")
+    cycles = [row["Total Cycles"] - row["Stall Cycles"]
+              for row in harness.read_report(report).records()]
+    expected = [closed_form_cycles(256, 8, 27), 8 * closed_form_cycles(64, 1, 9),
+                closed_form_cycles(64, 12, 8)]
+    assert cycles[:3] == expected and len(cycles) == 3 + dense
+    layers = [row["layer"] for row in times[:-1] if row["layer"] != "N/A"]  # the last is TOTAL
+    assert layers == [str(index) for index in range(3 + dense)]
+
+
+@pytest.mark.parametrize("layout", ["NCHW", "NHWC"])
+@pytest.mark.parametrize("layer, expected", [
+    # Depth-wise with two filters per channel
+    ({"shapes": [(1, 5, 11, 9), (10, 1, 3, 3), (1, 10, 9, 7)], "groups": 5},
+     "DP_conv_0, 11, 9, 3, 3, 5, 2, 1,"),
+    # 1-D depth-wise: a column of width 1
+    ({"shapes": [(1, 8, 64), (8, 1, 5), (1, 8, 32)], "stride": (2,), "pad": (2,), "groups": 8},
+     "DP_conv_0, 67, 1, 5, 1, 8, 1, 2,"),
+    # Groups of two channels, and two different strides: one row of a convolution file cannot
+    # describe these, so they become GEMMs (M, N, K, number of GEMMs)
+    ({"shapes": [(1, 8, 16, 16), (12, 2, 3, 3), (1, 12, 14, 14)], "groups": 4},
+     "DP_conv_0,196,3,18,4,"),
+    ({"shapes": [(1, 8, 16, 16), (6, 8, 3, 3), (1, 6, 7, 14)], "stride": (2, 1)},
+     "conv_0,98,6,72,1,"),
+], ids=["two-filters", "1d", "grouped", "two-strides"])
+def test_stablehlo_convolutions(tmp_path, layer, expected, layout):
+    """Every kind of convolution becomes one row with the work of the operation."""
+    need_tpu_packages()
+    from scalesim.stablehlo_converter import convert_stablehlo_to_topology
+    model = write_model(tmp_path / "one.mlir", (layer,), layout)
+    csv_file, input_type = convert_stablehlo_to_topology(str(model), str(tmp_path / "one.csv"))
+    with open(csv_file, encoding="utf-8") as handle:
+        rows = handle.read().splitlines()[1:]
+    assert rows == [expected]
+
+    topology = topologies()
+    topology.load_arrays(csv_file, mnk_inputs=(input_type == "gemm"))
+    topology.topo_calc_hyperparams()
+    _, filters, outputs = layer["shapes"]
+    assert topology.get_layer_mac_ops(0) == np.prod(outputs) * np.prod(filters[1:])
 
 
 @pytest.mark.parametrize("generation", GENERATIONS)

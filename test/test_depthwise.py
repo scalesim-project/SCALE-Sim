@@ -157,6 +157,29 @@ def test_layer_dimensions(tmp_path):
     assert sim.estimate_cycles(1) == 5 * 2 * (63 + 2 * 8 + 4)       # 5 channels, 2 folds each
 
 
+@pytest.mark.parametrize("dataflow", DATAFLOWS)
+@pytest.mark.parametrize("mode", ["USER", "CALC"])
+def test_depthwise_layer_in_a_gemm_file(tmp_path, dataflow, mode):
+    """In a GEMM file, a depth-wise layer is a batch of GEMMs, one per channel.
+
+    Such a row comes from StableHLO models that have dense layers as well.
+    """
+    reports = []
+    for name, row, gemm, header in (
+            ("gemm", f"DP_layer, 1, {FILTERS}, 9, {CHANNELS},\n", True, "Layer, M, N, K, batch,\n"),
+            ("conv", f"DP_layer, 3, 3, 3, 3, {CHANNELS}, {FILTERS}, 1,\n", False, HEADER)):
+        topology = tmp_path / f"{name}.csv"
+        topology.write_text(header + row, encoding="utf-8")
+        case = harness.SimCase(name=name, config="test/data/base.cfg", topology=str(topology),
+                               gemm=gemm, overrides=(
+                                   ("architecture_presets", "Dataflow", dataflow),
+                                   ("run_presets", "InterfaceBandwidth", mode)))
+        result = harness.run_case(case, tmp_path)
+        reports.append([result.records(f"{report}.csv") for report in (
+            "COMPUTE_REPORT", "BANDWIDTH_REPORT", "DETAILED_ACCESS_REPORT")])
+    assert reports[0] == reports[1]
+
+
 def test_custom_layout_has_one_row_per_layer(tmp_path):
     """A depth-wise layer needs one row of the layout file, like any other layer."""
     case = next(c for c in INVARIANT_CASES if c.name == "layout-os-USER-depthwise")

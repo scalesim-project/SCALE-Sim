@@ -577,6 +577,62 @@ class StableHLOConverter:
         if self.verbose:
             print(f"Loaded {len(self.ops)} operations from {mlir_file}")
     
+    def _get_convolution_sizes(self, op: OpInfo) -> Optional[Dict[str, Any]]:
+        """
+        Get the sizes of a 1-D or 2-D convolution. A 1-D one is a column of width 1.
+
+        Returns:
+            Dictionary with
+            - ofmap, filter, stride: (height, width)
+            - groups: number of groups; the number of channels for a depth-wise convolution
+            - channels: number of channels in one group
+            - filters: number of filters in one group
+            or None if the operation is not such a convolution
+        """
+        if len(op.input_types) < 2 or len(op.output_types) < 1:
+            return None
+
+        filter_shape, _ = op.input_types[1]
+        output_shape, _ = op.output_types[0]
+        num_spatial = len(filter_shape) - 2
+        if num_spatial not in (1, 2) or len(output_shape) != len(filter_shape):
+            return None
+
+        # Position of each dimension. Without dimension numbers: [N, C, H, W] for the output and
+        # [OC, IC, KH, KW] for the filter
+        dim_numbers = op.extra.get('dimension_numbers', {})
+        rhs_dims = dim_numbers.get('rhs') or {
+            'output_feature_dimension': 0, 'input_feature_dimension': 1,
+            '0_dimension': 2, '1_dimension': 3}
+        out_dims = dim_numbers.get('out') or {'0_dimension': 2, '1_dimension': 3}
+
+        spatial = [f"{i}_dimension" for i in range(num_spatial)]
+        ofmap = [int(output_shape[out_dims[dim]]) for dim in spatial]
+        filt = [int(filter_shape[rhs_dims[dim]]) for dim in spatial]
+        stride = list(op.extra.get('window_strides') or [1] * num_spatial)
+        if num_spatial == 1:
+            ofmap, filt, stride = ofmap + [1], filt + [1], stride + stride
+        # A direction with one output position takes no stride: use the one of the other direction
+        for i in (0, 1):
+            if ofmap[i] == 1:
+                stride[i] = stride[1 - i]
+
+        groups = op.extra.get('feature_group_count', 1)
+        return {
+            'ofmap': ofmap, 'filter': filt, 'stride': stride, 'groups': groups,
+            'channels': int(filter_shape[rhs_dims['input_feature_dimension']]),
+            'filters': int(filter_shape[rhs_dims['output_feature_dimension']]) // groups,
+        }
+
+    def _fits_conv_format(self, op: OpInfo) -> bool:
+        """
+        Check if one row in Conv topology format can describe the convolution. Such a row has one
+        stride for both directions, and is either an ordinary or a depth-wise convolution.
+        """
+        sizes = self._get_convolution_sizes(op)
+        return sizes is None or (sizes['stride'][0] == sizes['stride'][1]
+                                 and (sizes['groups'] == 1 or sizes['channels'] == 1))
+
     def _convert_convolution_to_topology(self, op: OpInfo, op_idx: int, as_gemm: bool = False) -> Optional[List]:
         """
         Convert a StableHLO convolution operation to SCALE-Sim topology format.
@@ -585,8 +641,12 @@ class StableHLOConverter:
         [layer_name, ifmap_h, ifmap_w, filter_h, filter_w, num_ch, num_filt, stride_h, stride_w, N, M]
         
         SCALE-Sim GEMM format (for mixed workloads):
-        [layer_name, M, K, 1, K, 1, N, 1, 1, N_sparse, M_sparse]
+        [layer_name, M, K, 1, K, 1, N, 1, 1, N_sparse, M_sparse, groups]
         where M = ofmap_h * ofmap_w, K = filter_h * filter_w * channels, N = num_filters
+
+        A depth-wise convolution has "DP" in its name, which makes SCALE-Sim run its channels one
+        after the other. num_filt and N are then the number of filters per channel. In GEMM format,
+        any other convolution with groups is described in the same way: one GEMM per group.
         
         Args:
             op: OpInfo object containing the convolution operation
@@ -596,89 +656,18 @@ class StableHLOConverter:
         Returns:
             List in SCALE-Sim topology format, or None if conversion fails
         """
-        if len(op.input_types) < 2 or len(op.output_types) < 1:
+        sizes = self._get_convolution_sizes(op)
+        if sizes is None:
             if self.verbose:
-                print(f"Warning: Convolution op {op_idx} has insufficient inputs/outputs")
+                print(f"Warning: Convolution op {op_idx} is not a 1-D or 2-D convolution")
             return None
-        
-        # Get input and filter shapes
-        input_shape, _ = op.input_types[0]  # [batch, in_channels, height, width] or similar
-        filter_shape, _ = op.input_types[1]  # [out_channels, in_channels, kh, kw] or similar
-        output_shape, _ = op.output_types[0]
-        
-        # Parse dimension numbers if available
-        dim_numbers = op.extra.get('dimension_numbers', {})
-        
-        if not dim_numbers:
-            # Default assumption: [N, C, H, W] format for input, [OC, IC, KH, KW] for filter
-            if len(input_shape) == 4 and len(filter_shape) == 4:
-                batch = input_shape[0]
-                in_channels = input_shape[1]
-                ifmap_h = input_shape[2]
-                ifmap_w = input_shape[3]
-                
-                out_channels = filter_shape[0]
-                filter_h = filter_shape[2]
-                filter_w = filter_shape[3]
-            else:
-                if self.verbose:
-                    print(f"Warning: Unexpected convolution shapes at op {op_idx}")
-                return None
-        else:
-            # Use dimension numbers to properly index
-            lhs_dims = dim_numbers.get('lhs', {})
-            rhs_dims = dim_numbers.get('rhs', {})
-            
-            # Extract from lhs (input)
-            batch_dim = lhs_dims.get('batch_dimension', 0)
-            feature_dim = lhs_dims.get('feature_dimension', 1)
-            spatial_dims = [i for i in range(len(input_shape)) 
-                           if i not in [batch_dim, feature_dim]]
-            
-            batch = input_shape[batch_dim]
-            in_channels = input_shape[feature_dim]
-            
-            if len(spatial_dims) >= 2:
-                ifmap_h = input_shape[spatial_dims[0]]
-                ifmap_w = input_shape[spatial_dims[1]]
-            elif len(spatial_dims) == 1:
-                ifmap_h = input_shape[spatial_dims[0]]
-                ifmap_w = 1
-            else:
-                ifmap_h = ifmap_w = 1
-            
-            # Extract from rhs (filter)
-            out_feature_dim = rhs_dims.get('output_feature_dimension', 0)
-            in_feature_dim = rhs_dims.get('input_feature_dimension', 1)
-            filter_spatial_dims = [i for i in range(len(filter_shape))
-                                   if i not in [out_feature_dim, in_feature_dim]]
-            
-            out_channels = filter_shape[out_feature_dim]
-            
-            if len(filter_spatial_dims) >= 2:
-                filter_h = filter_shape[filter_spatial_dims[0]]
-                filter_w = filter_shape[filter_spatial_dims[1]]
-            elif len(filter_spatial_dims) == 1:
-                filter_h = filter_shape[filter_spatial_dims[0]]
-                filter_w = 1
-            else:
-                filter_h = filter_w = 1
-        
-        # Calculate stride (approximate from output shape)
-        # output_h = (input_h - filter_h) / stride_h + 1
-        if len(output_shape) >= 3:
-            output_h = output_shape[-2] if len(output_shape) == 4 else output_shape[-1]
-            stride_h = max(1, (ifmap_h - filter_h) // (output_h - 1)) if output_h > 1 else 1
-            
-            if len(output_shape) == 4:
-                output_w = output_shape[-1]
-                stride_w = max(1, (ifmap_w - filter_w) // (output_w - 1)) if output_w > 1 else 1
-            else:
-                stride_w = 1
-        else:
-            stride_h = stride_w = 1
-        
-        layer_name = f"conv_{op_idx}"
+
+        ofmap_h, ofmap_w = sizes['ofmap']
+        filter_h, filter_w = sizes['filter']
+        stride_h, stride_w = sizes['stride']
+        groups, channels, filters = sizes['groups'], sizes['channels'], sizes['filters']
+
+        layer_name = f"conv_{op_idx}" if groups == 1 else f"DP_conv_{op_idx}"
         
         # Sparsity ratio (default 1:1, meaning no sparsity)
         N_sparse, M_sparse = 1, 1
@@ -686,11 +675,11 @@ class StableHLOConverter:
         if as_gemm:
             # Convert to GEMM format for mixed workloads
             # M = ofmap_h * ofmap_w (number of output pixels per channel)
-            # K = filter_h * filter_w * in_channels (filter volume)
-            # N = out_channels (number of filters)
-            M = int(output_h * output_w) if len(output_shape) >= 3 else 1
-            K = int(filter_h * filter_w * in_channels)
-            N = int(out_channels)
+            # K = filter_h * filter_w * channels (filter volume)
+            # N = filters
+            M = ofmap_h * ofmap_w
+            K = filter_h * filter_w * channels
+            N = filters
             
             topology_entry = [
                 layer_name,
@@ -703,25 +692,29 @@ class StableHLOConverter:
                 1,
                 1,
                 N_sparse,
-                M_sparse
+                M_sparse,
+                groups
             ]
             
             if self.verbose:
                 print(f"  Converted {op.op_name} -> {layer_name} (as GEMM): "
-                      f"M={M}, N={N}, K={K} "
-                      f"(from conv: ifmap={ifmap_h}x{ifmap_w}, filter={filter_h}x{filter_w}, ch={in_channels}→{out_channels})")
+                      f"M={M}, N={N}, K={K}, groups={groups} "
+                      f"(from conv: ofmap={ofmap_h}x{ofmap_w}, filter={filter_h}x{filter_w})")
         else:
-            # Standard convolution format
+            # Standard convolution format. The ifmap is the part that the filters cover, with the
+            # padding: SCALE-Sim computes the ofmap size from it
+            ifmap_h = (ofmap_h - 1) * stride_h + filter_h
+            ifmap_w = (ofmap_w - 1) * stride_w + filter_w
             topology_entry = [
                 layer_name,
-                int(ifmap_h),
-                int(ifmap_w),
-                int(filter_h),
-                int(filter_w),
-                int(in_channels),
-                int(out_channels),
-                int(stride_h),
-                int(stride_w),
+                ifmap_h,
+                ifmap_w,
+                filter_h,
+                filter_w,
+                channels * groups,
+                filters,
+                stride_h,
+                stride_w,
                 N_sparse,
                 M_sparse
             ]
@@ -729,7 +722,7 @@ class StableHLOConverter:
             if self.verbose:
                 print(f"  Converted {op.op_name} -> {layer_name}: "
                       f"ifmap={ifmap_h}x{ifmap_w}, filter={filter_h}x{filter_w}, "
-                      f"ch={in_channels}, filters={out_channels}, stride={stride_h}x{stride_w}")
+                      f"ch={channels * groups}, filters={filters}, stride={stride_h}x{stride_w}")
         
         return topology_entry
     
@@ -905,7 +898,8 @@ class StableHLOConverter:
         Convert all StableHLO operations to SCALE-Sim topology format.
         
         For mixed workloads (conv + matmul), all operations are converted to GEMM format
-        since SCALE-Sim can handle convolutions as GEMM operations (im2col).
+        since SCALE-Sim can handle convolutions as GEMM operations (im2col). This is also done if
+        there is a convolution that does not fit in one row of the Conv format.
         
         Returns:
             Tuple of (topology_entries, input_type) where:
@@ -915,15 +909,17 @@ class StableHLOConverter:
         # First pass: count operation types to determine format
         conv_count = 0
         gemm_count = 0
+        fits_conv_format = True
         
         for op in self.ops:
             if "convolution" in op.op_name.lower():
                 conv_count += 1
+                fits_conv_format = fits_conv_format and self._fits_conv_format(op)
             elif "dot_general" in op.op_name.lower() or op.op_name == "stablehlo.dot":
                 gemm_count += 1
         
         # Determine format: if we have both conv and gemm, use gemm format for all
-        use_gemm_format = (gemm_count > 0)
+        use_gemm_format = gemm_count > 0 or not fits_conv_format
         input_type = "gemm" if use_gemm_format else "conv"
         
         if self.verbose:
@@ -1108,7 +1104,8 @@ class StableHLOConverter:
                     f.write(line)
             else:
                 # GEMM format header (batch column carries multi-head/batched
-                # dot_general head count; 1 for ordinary GEMMs)
+                # dot_general head count, or the number of channels of a depth-wise
+                # convolution; 1 for ordinary GEMMs)
                 f.write("Layer,M,N,K,batch,\n")
 
                 for entry in topology_entries:

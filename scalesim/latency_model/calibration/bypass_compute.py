@@ -166,8 +166,8 @@ def run_bypass(config_obj, topo_obj, top_path, gemm_mode=False, verbose=True,
 
         # analytical memory roofline: total = max(compute, mem); stall = the excess
         if memory_bw:
-            mc = mem_cycles(M, N, K, memory_bw, sram_bytes=sram_bytes,
-                            arr_h=arr_h, arr_w=arr_w)
+            mc = groups * mem_cycles(M // groups, N, K, memory_bw, sram_bytes=sram_bytes,
+                                     arr_h=arr_h, arr_w=arr_w)
             cyc1 = int(max(per_head_cyc, mc))
             stall = max(0, cyc1 - per_head_cyc) * batch
         else:

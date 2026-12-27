@@ -137,6 +137,11 @@ class topologies(object):
                 # Entries: Ifmap h, ifmap w, filter h, filter w, num_ch, num_filt,
                 #          stride h, stride w, N in N:M, M in N:M, batch
                 entries = [m, k, 1, k, 1, n, 1, 1, sparsity_ratio[0], sparsity_ratio[1], batch]
+                if 'DP' in layer_name:
+                    # A depth-wise convolution as a GEMM (see load_arrays_conv). The GEMMs of the
+                    # batch are its channels, which run one after the other as one layer
+                    entries[4], entries[10] = batch, 1
+                    self.depthwise_layers.add(len(self.topo_arrays))
                 self.append_topo_arrays(layer_name=layer_name, elems=entries)
 
         self.num_layers = len(self.topo_arrays)

@@ -158,8 +158,8 @@ class _Recorder:
             self.rows.append([self._name(operation), *ifmap, *kernel, channels, filters,
                               stride[0]])
         elif channels == 1:
-            # Depthwise: SCALE-Sim expands this row into one layer per channel, each with
-            # one channel and 'filters' filters.
+            # Depthwise: SCALE-Sim runs the channels of this row one after the other, each with
+            # its own 'filters' filters.
             self.rows.append([self._name(operation, depthwise=True), *ifmap, *kernel, groups,
                               filters, stride[0]])
         else:
