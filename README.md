@@ -155,7 +155,7 @@ See [scalesim/torch_to_topo.py](scalesim/torch_to_topo.py) for details. For mode
 Here is an example output dumped to stdout when running Yolo Tiny (whose configuration is in yolo_tiny.csv):
 ![screen_out](https://github.com/scalesim-project/scale-sim-v2/blob/doc/anand/readme/documentation/resources/output.png "std_out")
 
-The simulator always writes summary logs to ```<run_dir>/../scalesim_outputs/```. Use `-p <custom_output_directory>` to specify a different output directory.
+The simulator always writes summary logs to `./results/<run_name>/`. Use `-p <custom_output_directory>` to specify a different output directory.
 There are four summary logs:
 
 * COMPUTE_REPORT.csv: Layer wise logs for compute cycles, stalls, utilization percentages etc. `Total Cycles` now gives the number of cycles for the layer. In 3.0.0 it gave the index of the last cycle, one less than the cycle count.
@@ -163,7 +163,7 @@ There are four summary logs:
 * DETAILED_ACCESS_REPORT.csv: Layer wise information about number of accesses and access cycles for each operand for SRAM and DRAM.
 * TIME_REPORT.csv: Layer wise time estimations in microseconds, calculated using the configured linear model (TPUv4 or TPUv6e) based on compute cycles and spatiotemporal dimensions.
 
-With `-s Y`, SCALE-Sim also writes cycle-accurate SRAM and DRAM traces to `<outputs_dir>/<run_name>/`, for example `<run_dir>/../scalesim_outputs/<run_name>/`.
+With `-s Y`, SCALE-Sim also writes cycle-accurate SRAM and DRAM traces to `<outputs_dir>/<run_name>/layer<N>/`, for example `./results/<run_name>/layer0/`.
 
 Without trace saving, the run ends with `Traces were not saved. Use -s Y to save them.` Trace files from earlier runs in the same output directory are left in place.
 
