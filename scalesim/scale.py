@@ -27,7 +27,7 @@ except ImportError:
         return topology_file, inp_type, False
 
 
-DEFAULT_TOPOLOGY = "./topologies/conv_nets/test.csv"
+DEFAULT_TOPOLOGY = "./topologies/GEMM_mnk/test_mnk_input.csv"
 
 
 def topology_from_pytorch_model(model_spec, input_size, logpath):
@@ -110,11 +110,14 @@ Examples:
                         )
     parser.add_argument('-i', metavar='input type', type=str,
                         default="auto",
-                        help="Type of input topology: conv, gemm, or auto (default: auto)"
+                        help="Type of input topology: gemm, conv, or auto (default: auto, "
+                             "which reads the file as gemm unless its rows have the columns "
+                             "of a convolution)"
                         )
     parser.add_argument('-s', metavar='save trace', type=str,
-                        default="Y",
-                        help="Save Trace: (Y/N)"
+                        default="N",
+                        help="Save the SRAM and DRAM traces: Y or N (default: N). They can "
+                             "take many GB"
                         )
     parser.add_argument('-b', '--bypass', action='store_true',
                         help="Bypass the cycle-accurate compute simulation and use "
@@ -130,7 +133,7 @@ Examples:
     config = args.c
     logpath = args.p
     inp_type = args.i.lower()
-    save_trace = args.s
+    save_trace = args.s.upper()
     bypass_compute = args.bypass
 
     if args.pytorch:
@@ -146,15 +149,9 @@ Examples:
         config
     )
     
-    # Determine input type
-    GEMM_INPUT = False
-    if inp_type == 'gemm':
-        GEMM_INPUT = True
-    elif inp_type == "auto":
-        # Default to conv if not specified
-        GEMM_INPUT = False
-        inp_type = "conv"
-    
+    # Determine input type. None: it is recognized from the topology file
+    GEMM_INPUT = {'gemm': True, 'conv': False}.get(inp_type)
+
     if save_trace == 'Y':
         save_space = False
     else:
@@ -170,6 +167,8 @@ Examples:
                  bypass_compute=bypass_compute
                  )
     s.run_scale(top_path=logpath)
+    if save_space and not bypass_compute:
+        print("Traces were not saved. Use -s Y to save them.")
 
     # Consolidate compute + non-compute into one unified TIME_REPORT.csv in the
     # run's inner directory (no-op for plain CSV-topology runs).

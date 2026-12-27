@@ -4,6 +4,20 @@ This file contains the 'topologies' class that handles the topology files fed to
 
 import math
 
+# A GEMM row has a name, M, N, K and at most two optional values (sparsity ratio, batch count).
+# A convolution row has a name and at least seven values.
+MAX_GEMM_VALUES = 6
+
+
+def is_gemm_topology(topofile):
+    """
+    Method to tell from the number of values per row if a topology file has GEMM layers (M, N, K).
+    Files are GEMM files unless a row is too long for that.
+    """
+    with open(topofile, 'r') as file:
+        next(file, None)        # header
+        return all(len(row.rstrip(', \t\r\n').split(',')) <= MAX_GEMM_VALUES for row in file)
+
 
 class topologies(object):
     """

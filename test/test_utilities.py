@@ -10,6 +10,7 @@ import pytest
 import sim_harness as harness
 from scalesim.scale_config import scale_config
 from scalesim.scale_sim import scalesim
+from scalesim.topology_utils import is_gemm_topology
 from scalesim.utilities.scalesim_report import ScalesimReport
 from sim_cases import INVARIANT_CASES
 
@@ -117,3 +118,54 @@ def test_topology_files_load_as_before(topology, gemm):
             assert entry[1:9] == [m, k, 1, k, 1, n, 1, 1]
         else:          # the single stride applies to both directions
             assert entry[1:9] == values[:7] + [values[6]]
+
+
+def topology_files():
+    """Every topology file in topologies/ and test/data/ whose header names its columns."""
+    for folder in ("topologies", "test/data"):
+        for path in sorted((harness.REPO_ROOT / folder).rglob("*.csv")):
+            with open(path, encoding="utf-8", errors="replace") as file:
+                columns = [column.strip().lower() for column in file.readline().split(",")]
+            if columns[1:4] == ["m", "n", "k"]:
+                yield path, True
+            elif len(columns) > 7 and columns[1].startswith("ifmap"):
+                yield path, False
+
+
+def test_input_type_is_recognized_from_the_topology_file():
+    """GEMM and convolution files are told apart by the length of their rows."""
+    files = dict(topology_files())
+    assert sum(files.values()) > 10 and len(files) - sum(files.values()) > 50
+    wrong = [str(path) for path, is_gemm in files.items() if is_gemm_topology(path) != is_gemm]
+    assert not wrong
+
+
+@pytest.mark.parametrize("row, is_gemm", [
+    ("a, 4, 4, 4,", True), ("a, 4, 4, 4, 2:4,", True), ("a, 4, 4, 4, 1:1, 3,", True),
+    ("a, 4, 4, 4, , ,", True), ("a, 8, 8, 3, 3, 1, 2, 1,", False),
+    ("a, 8, 8, 3, 3, 1, 2, 1, 2:4,", False), (",,,,,,,,\nb, 8, 8, 3, 3, 1, 2, 1,", False),
+    ("", True)],
+    ids=["gemm", "sparse", "batch", "empty-columns", "conv", "conv-sparse", "conv-after-empty-row",
+         "no-layers"])
+def test_input_type_of_a_row(tmp_path, row, is_gemm):
+    """Optional columns do not change the type, and GEMM is the default."""
+    path = tmp_path / "topology.csv"
+    path.write_text(f"header,\n\n{row}\n")
+    assert is_gemm_topology(path) == is_gemm
+
+
+@pytest.mark.parametrize("input_type", ["conv", "gemm"])
+def test_defaults_of_the_python_interface(tmp_path, input_type):
+    """scalesim() recognizes the input type and saves no traces unless told to."""
+    config = harness.REPO_ROOT / "test/data/base.cfg"
+    topology = harness.REPO_ROOT / f"test/data/{input_type}_small.csv"
+    cycles = []
+    for name, options in (("default", {}), ("given", {"input_type_gemm": input_type == "gemm",
+                                                      "save_disk_space": False})):
+        sim = scalesim(verbose=False, config=str(config), topology=str(topology), **options)
+        with contextlib.redirect_stdout(io.StringIO()):
+            sim.run_scale(top_path=str(tmp_path / name))
+        cycles.append(sim.get_total_cycles())
+    assert cycles[0] == cycles[1]
+    assert not harness.layer_dirs(tmp_path / "default" / "base")
+    assert harness.layer_dirs(tmp_path / "given" / "base")
