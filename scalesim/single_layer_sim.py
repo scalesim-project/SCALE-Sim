@@ -360,13 +360,37 @@ class single_layer_sim:
         self.compute_system.release_matrices()
         self.memory_system.release_buffers()
 
-    # Run the Accelergy energy model to generate REPEAT_CYCLE.csv
-    def run_energy_model(self, top_path):
-        self.energy.convert_to_accelergy_params(self.layer_id, self.memory_system, top_path,
+    #
+    def get_report_data(self):
+        """
+        Method to get what the reports need of a finished layer, to send it to another process.
+        """
+        if not self.report_items_ready:
+            self.calc_report_data()
+
+        data = {name: value for name, value in vars(self).items()
+                if isinstance(value, (int, float, np.number))}
+        data['energy'] = self.energy
+        return data
+
+    #
+    def set_report_data(self, data):
+        """
+        Method to take over the report data of the same layer from another process.
+        """
+        vars(self).update(data)
+
+    # Run the Accelergy energy model
+    def run_energy_model(self):
+        self.energy.convert_to_accelergy_params(self.memory_system,
                                                 sram_bank_size=self.config.sram_bank_size,
                                                 sram_row_size=self.config.sram_row_size,
                                                 dram_bank_size=self.config.dram_bank_size,
                                                 dram_row_size=self.config.dram_row_size)
+
+    # Add this layer to REPEAT_CYCLE.csv
+    def save_energy_report(self, top_path):
+        self.energy.generate_report(top_path, self.layer_id)
 
     # This will write the traces
     def save_traces(self, top_path):

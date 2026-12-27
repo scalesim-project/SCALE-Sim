@@ -24,7 +24,8 @@ class scalesim:
                  topology='',
                  layout='',
                  input_type_gemm=None,
-                 bypass_compute=False):
+                 bypass_compute=False,
+                 jobs=1):
         """
         __init__ method
 
@@ -38,6 +39,10 @@ class scalesim:
         simulation and compute each layer's cycles from the closed-form
         analytical model (scalesim/latency_model/calibration/bypass_compute.py). Much faster; emits
         COMPUTE_REPORT.csv + TIME_REPORT.csv only (no SRAM/DRAM traces).
+
+        jobs: number of layers to simulate at the same time, each in its own process. The reports
+        and traces do not depend on it. Scripts that use it need the usual
+        `if __name__ == '__main__':` (see multiprocessing in the Python documentation).
         """
         # Data structures
         self.config = scale_config()
@@ -58,6 +63,7 @@ class scalesim:
         self.bypass_compute = bypass_compute
         self.save_space = save_disk_space
         self.verbose_flag = verbose
+        self.jobs = jobs
         self.run_done_flag = False
         self.logs_generated_flag = False
 
@@ -178,7 +184,8 @@ class scalesim:
             layout_obj=self.layout,
             top_path=self.top_path,
             verbosity=self.verbose_flag,
-            save_trace=save_trace
+            save_trace=save_trace,
+            jobs=self.jobs
         )
         self.run_once()
 
