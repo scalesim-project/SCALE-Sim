@@ -173,6 +173,34 @@ def test_more_cores_shorten_every_layer(tmp_path):
         assert after["Total Cycles"] < before["Total Cycles"], (before, after)
 
 
+def slowest_core(folder, overrides, parts, workload):
+    """Cycles of the first layer: those of the core that finishes last."""
+    simulation = simulate_multicore(folder, overrides, parts, workload=workload)
+    return max(simulation.single_layer_objects_list[0].total_cycles_list)
+
+
+@pytest.mark.parametrize("num_cores, row", [
+    (4, "gemm, 16, 64, 576"), (4, "gemm, 64, 64, 144"), (4, "gemm, 3, 75, 152"),
+    (6, "gemm, 21, 22, 25"), (6, "gemm, 40, 9, 30"), (4, "gemm, 3, 2, 30"),
+    (4, "conv, 10, 10, 3, 3, 16, 64, 1"), (6, "conv, 8, 10, 3, 3, 5, 25, 2"),
+    (4, "DP_conv, 10, 9, 3, 3, 7, 2, 1")])
+def test_auto_picks_the_fastest_partition_and_dataflow(tmp_path, num_cores, row):
+    """AUTO finds the split and the dataflow with the fewest cycles without stalls.
+
+    The test simulates all of them. For the first layer, AUTO used to pick one with 5,472 cycles,
+    where 2,360 are possible.
+    """
+    workload = write_workload(tmp_path, row)
+    cycles = [slowest_core(tmp_path / f"{parts}{dataflow}", [cores(num_cores)],
+                           partition(parts, num_cores // parts, dataflow=dataflow)[:1], workload)
+              for parts in range(1, num_cores + 1) if num_cores % parts == 0
+              for dataflow in ("ws", "is", "os")]
+    auto = slowest_core(tmp_path / "auto", [cores(num_cores),
+                                            ("COMPUTE", "partition strategy", "AUTO")], [],
+                        workload)
+    assert auto == min(cycles)
+
+
 @pytest.mark.parametrize("strategy", ["AUTO", "FILTER", "IFMAP", "CONST_DF"])
 def test_automatic_partition_strategies(tmp_path, strategy):
     """Each automatic strategy partitions all three layers and conserves the work."""
@@ -499,11 +527,14 @@ def test_sram_size_and_user_bandwidth_are_used(tmp_path):
     USER mode used to stop with an AttributeError, and the SRAM sizes in the config file
     were read but not stored, so every run used 1 kB buffers.
     """
+    operands = ("ifmap", "filter", "ofmap")
     user = [cores(1), ("INTERFACE", "bandwidth mode", "USER")]
-    sizes = "per core {} sram size kb"
-    small = [("MEMORY", sizes.format(operand), 1) for operand in ("ifmap", "filter", "ofmap")]
-    tight = run_multicore(tmp_path / "small", user + small, partition(1, 1))["COMPUTE_REPORT"]
-    roomy = run_multicore(tmp_path / "base", user, partition(1, 1))["COMPUTE_REPORT"]
+    user += [("INTERFACE", f"per core user {operand} buf interface bw (words/cycle)", 4)
+             for operand in operands]
+    tight, roomy = (run_multicore(tmp_path / f"{size}kB", user
+                                  + [("MEMORY", f"per core {operand} sram size kb", size)
+                                     for operand in operands], partition(1, 1))["COMPUTE_REPORT"]
+                    for size in (1, 16))
     assert tight[0]["Stall Cycles"] > 0
     assert roomy[0]["Stall Cycles"] == 0
     assert tight[0]["Total Cycles"] > roomy[0]["Total Cycles"]

@@ -89,24 +89,41 @@ def test_every_window_of_a_fold():
 
 @pytest.mark.parametrize("window_elems", [1, 7, 1000])
 @pytest.mark.parametrize("shapes, width", [([(5, 3), (5, 2)], 3), ([(2, 6)], 8), ([(4, 1)], 1),
-                                           ([(1, 4), (2, 4), (1, 1)], 4)])
-def test_prefetch_order(shapes, width, window_elems, monkeypatch):
-    """prefetch_order lists all the entries of the folds in the documented order."""
+                                           ([(1, 4), (2, 4), (1, 1)], 4),
+                                           ([(9, 3), (3, 3), (2, 1)], 3)])
+@pytest.mark.parametrize("flip", [False, True])
+@pytest.mark.parametrize("diagonal", [False, True])
+def test_prefetch_order(diagonal, flip, shapes, width, window_elems, monkeypatch):
+    """prefetch_order lists all the entries, fold after fold, in the documented order."""
     use_small_windows(monkeypatch, window_elems)
     blocks = [np.arange(rows * cols).reshape(rows, cols) + 100 * i
               for i, (rows, cols) in enumerate(shapes)]
-    stacked = np.concatenate([naive_demand(block, width, 0, 0, False, False) for block in blocks])
-    rows, cols = stacked.shape
-    diagonals = np.array([stacked[diag - col, col] for diag in range(rows + cols)
-                          for col in range(cols) if 0 <= diag - col < rows])
+    folds = [naive_demand(block, width, 0, 0, False, flip) for block in blocks]
+    if diagonal:
+        folds = [np.array([fold[diag - col, col] for diag in range(sum(fold.shape))
+                           for col in range(width) if 0 <= diag - col < fold.shape[0]])
+                 for fold in folds]
+    expected = np.concatenate([fold.ravel() for fold in folds])
 
-    for diagonal, expected in ((False, stacked.ravel()), (True, diagonals)):
-        order = prefetch_order(blocks, width, diagonal)
-        assert order.size == expected.size
-        for start in range(order.size):
-            for stop in range(start, order.size + 1):
-                np.testing.assert_array_equal(order.read(start, stop), expected[start:stop])
-        assert order.matrix().shape == ((1, rows * cols) if diagonal else (rows, cols))
+    order = prefetch_order(blocks, width, diagonal, flip)
+    assert order.size == expected.size
+    for start in range(order.size):
+        for stop in range(start, order.size + 1):
+            np.testing.assert_array_equal(order.read(start, stop), expected[start:stop])
+    assert order.matrix().shape == ((1, order.size) if diagonal else (order.size // width, width))
+
+
+@pytest.mark.parametrize("active_words, copies", [(24, [1, 1, 1]), (12, [1, 2, 1]), (8, [3, 3, 1])])
+def test_prefetch_order_of_folds_that_are_used_again(active_words, copies):
+    """A fold that is used three times in a row is fetched once if the buffer holds all of it, and
+    three times if it is larger than the buffer. If the buffer moves on in the middle of the fold,
+    it is fetched twice: the second copy stays in the buffer for the last use."""
+    folds = [np.arange(rows * 2).reshape(rows, 2) + 100 * i for i, rows in enumerate((5, 6, 1))]
+    order = prefetch_order(folds, 2, diagonal=False, repeats=3)
+    expected = np.concatenate([np.tile(fold.ravel(), times) for fold, times in zip(folds, copies)])
+    for_buffer = order.for_buffer(active_words, prefetch_words=active_words)
+    np.testing.assert_array_equal(for_buffer.read(0, for_buffer.size), expected)
+    assert order.size == 24     # the list itself does not change
 
 
 def test_address_matrix_slices_and_transposes_like_an_array():

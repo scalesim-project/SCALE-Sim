@@ -24,6 +24,10 @@ All notable changes to this project will be documented in this file.
 - Corrected the 13 depth-wise layers in each of the three MobileNet files in `topologies/conv_nets/`. All three now use `DP`. Previously, `mobilenet.csv` listed these layers as ordinary convolutions, and `mobilnet_paper.csv` and `mobilnet_4k.csv` listed them with one channel. Restored a missing trailing comma so SCALE-Sim can read `mobilnet_4k.csv`.
 - The StableHLO converter now reads strides and dimension positions from the file, correcting stride detection for padded convolutions and channels-last (NHWC) output sizes. It also handles grouped convolutions and previously skipped 1-D convolutions.
 - Krittika no longer stops when a layer has fewer filters than array columns or when there are more parts than filters or input rows. It excludes idle cores from the averages and from `Cores Used`.
+- **Rerun your `USER` mode simulations.** The read buffers now prefetch IFMAP and filter data in the order the array uses it. Releases 2.0.2, 3.0.0 and 3.1.0 could incur extra stalls and DRAM reads, as @DongEon98 described in #130. For ResNet-18 with `configs/scale.cfg` in `USER` mode at bandwidth 20, stall cycles fell from 263,194,077 to 482,610 and total cycles from 265,713,913 to 3,002,446. This fix leaves `CALC` mode, custom layouts and cycles without stalls unchanged.
+- When the stride does not fit the input evenly, SCALE-Sim no longer counts IFMAP SRAM reads outside the input. Only `SRAM IFMAP Reads` and `Avg IFMAP SRAM BW` change, in both bandwidth modes and in the multi-core simulator.
+- The multi-core simulator now estimates cycles without stalls correctly. `AUTO` uses this estimate to select a partition and dataflow. `CONST_DF` uses it to select a partition for a fixed dataflow. In `USER` mode, stalls can make another choice faster.
+- The PyTorch converter now handles `scaled_dot_product_attention` with `enable_gqa=True` and writes one pair of matrix multiplication rows per query head.
 
 ## [Released]
 

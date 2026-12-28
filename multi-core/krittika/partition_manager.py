@@ -102,9 +102,10 @@ class PartitionManager:
 
     #
     def search_matmul_layer_opt_config(self, layer_id=0, part_list=None, dataflow_list=None):
-        min_runtime = 10 ** 10
+        min_runtime = math.inf
         M, N, K = self.workload.get_transformed_mnk_dimensions(layer_id)
         num_channels = self.workload.get_layer_num_groups(layer_id)     # 1 if not depth-wise
+        M //= N * num_channels      # M counts the outputs of all the filters and channels
 
         arr_row, arr_col = self.config.get_matmul_dims()
 
@@ -120,8 +121,7 @@ class PartitionManager:
                 if num_channels > 1:
                     # The filter parts of a depth-wise convolution are groups of channels. A core
                     # runs its channels one after the other
-                    ofmap_px = M // (N * num_channels)
-                    runtime = self.get_mat_mul_analytical_runtime(ofmap_px, N, K, df, arr_row, arr_col, input_part, 1)
+                    runtime = self.get_mat_mul_analytical_runtime(M, N, K, df, arr_row, arr_col, input_part, 1)
                     runtime *= math.ceil(num_channels / filter_part)
                 else:
                     runtime = self.get_mat_mul_analytical_runtime(M, N, K, df, arr_row, arr_col, input_part, filter_part)
@@ -139,26 +139,12 @@ class PartitionManager:
     def get_mat_mul_analytical_runtime(M=1, N=1, K=1, df='os',
                                        arr_row=1, arr_col=1,
                                        input_part=1, filt_part=1):
+        """Compute cycles of the core with the largest part. It is the same number that the
+        simulation gives without stalls."""
         assert df in ['os', 'is', 'ws']
 
-        if df == 'os':
-            max_input_part = math.floor(M/arr_row)
-            max_filter_part = math.floor(N/arr_col)
-
-        elif df == 'ws':
-            max_input_part = M
-            max_filter_part = math.floor(N/arr_col)
-
-        else: # df == 'is'
-            max_input_part = math.floor(M/arr_col)
-            max_filter_part = N
-
-        # At least one part, also for a layer that is smaller than the array
-        input_part = max(1, min(max_input_part, input_part))
-        filter_part = max(1, min(max_filter_part, filt_part))
-
         Mprime = math.ceil(M/input_part)
-        Nprime = math.ceil(N/filter_part)
+        Nprime = math.ceil(N/filt_part)
 
         if df == 'os':
             Sr, Sc, T = [Mprime, Nprime, K]
@@ -167,7 +153,9 @@ class PartitionManager:
         else: # df == 'is'
             Sr, Sc, T = [K, Mprime, Nprime]
 
-        runtime = 2 * arr_row + arr_col + T - 2
+        runtime = arr_row + arr_col + T - 2
+        if df != 'os':
+            runtime += arr_row      # The filter (ws) or the IFMAP (is) enters the array first
         runtime *= math.ceil(Sr / arr_row) * math.ceil(Sc / arr_col)
 
         return runtime

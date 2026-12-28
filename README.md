@@ -152,7 +152,7 @@ write_topology(model, "my_model.csv", input_size=(3, 224, 224))
 
 For other inputs, pass a tensor or a tuple of tensors as `example_input`.
 
-The converter records 1-D and 2-D convolutions, fully connected layers and matrix multiplications in execution order, whether called as `torch.nn` layers, functions or with `@`. Attention produces one pair of matrix multiplication rows per head. Because SCALE-Sim convolutions have no padding, the IFMAP dimensions include the padding the layer reads so that output sizes and MAC counts match PyTorch.
+The converter records 1-D and 2-D convolutions, fully connected layers and matrix multiplications in execution order, whether called as `torch.nn` layers, functions or with `@`. Attention produces one pair of matrix multiplication rows per query head. Because SCALE-Sim convolutions have no padding, the IFMAP dimensions include the padding the layer reads so that output sizes and MAC counts match PyTorch.
 
 **Limits**
 
