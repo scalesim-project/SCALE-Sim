@@ -94,6 +94,7 @@ See `layouts/conv_nets/` and `layouts/GEMM_mnk/` for example files.
 
 2. **Prefetch Phase**:
    - Load prefetched ifmap and filter data into memory system
+   - In `USER` mode, if an operand with a custom layout does not fit in the active buffer, fetch its lines in the order the array needs them
    - Create hashed buffer for efficient access
    - Handle data reformatting when matrix dimensions don't match buffer bandwidth
 
