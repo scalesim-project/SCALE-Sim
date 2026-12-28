@@ -44,6 +44,7 @@ class read_buffer:
         self.active_addresses = {-1}            # addresses in the active buffer
         self.num_lines = 0
         self.num_words = 0                      # number of addresses in fetch_order
+        self.has_layout_lines = False           # the lines are the ones of a custom layout
         self.num_active_buf_lines = 1
         self.num_prefetch_buf_lines = 1
         self.active_buffer_set_limits = []
@@ -204,7 +205,13 @@ class read_buffer:
         """
         elems_per_set = math.ceil(self.total_size_elems / 100)
         if self.enable_layout_evaluation:
+            # Each half of the SRAM holds whole lines of the layout only
             elems_per_set = self.sram_bandwidth
+            if self.prefetch_buf_size < elems_per_set:
+                raise ValueError(f"Half of an SRAM with a custom layout has {self.prefetch_buf_size} words. "
+                                 f"It must hold a line, which has {elems_per_set} words")
+            return elems_per_set, self.active_buf_size // elems_per_set, \
+                   self.prefetch_buf_size // elems_per_set
 
         return elems_per_set, int(math.ceil(self.active_buf_size / elems_per_set)), \
                int(math.ceil(self.prefetch_buf_size / elems_per_set))
@@ -214,16 +221,16 @@ class read_buffer:
         # layout modeling: hashed_buffer is being modified to serve as on-chip buffer.
         """
         Method to divide the fetch order into lines for fast lookups. A line has a fixed number
-        of addresses; null requests (-1) do not count. Only the start of each line is stored here:
-        the contents of a line are looked up when it enters the active buffer.
+        of addresses; null requests (-1) do not count. A custom layout has its own lines. Only the
+        start of each line is stored here: the contents of a line are looked up when it enters the
+        active buffer.
         """
         elems_per_set, max_num_active_buf_lines, max_num_prefetch_buf_lines = self._line_numbers()
 
         line_starts = [np.zeros(1, dtype=np.int64)]
         num_seen = 0
-        # (the lines of a custom layout are known already, if the buffer has to change them)
-        lines_known = isinstance(self.fetch_order, line_order)
-        for start, addresses in () if lines_known else order_windows(self.fetch_order):
+        self.has_layout_lines = isinstance(self.fetch_order, line_order)
+        for start, addresses in () if self.has_layout_lines else order_windows(self.fetch_order):
             positions = np.flatnonzero(addresses != -1) + start
             # A line ends with every elems_per_set-th address
             first_end = elems_per_set - 1 - num_seen % elems_per_set
@@ -234,8 +241,9 @@ class read_buffer:
         self.line_starts = np.concatenate(line_starts)
         if num_seen > 0 and num_seen % elems_per_set == 0:
             self.line_starts = self.line_starts[:-1]    # There are none
-        if lines_known:
+        if self.has_layout_lines:
             self.line_starts = self.fetch_order.line_starts
+            num_seen = self.fetch_order.num_words
         num_lines = self.line_starts.size
 
         if num_lines > max_num_active_buf_lines:
@@ -260,12 +268,35 @@ class read_buffer:
         Method to get the addresses in lines start_id to end_id - 1 of the fetch order, without
         the null requests (-1).
         """
+        addresses = self._read_lines(start_id, end_id)
+        return addresses[addresses != -1]
+
+    #
+    def _read_lines(self, start_id, end_id):
+        """
+        Method to get the addresses in lines start_id to end_id - 1 of the fetch order.
+        """
         if start_id >= end_id:
             return np.zeros(0, dtype=np.int64)
         start = int(self.line_starts[start_id])
         end = int(self.line_starts[end_id]) if end_id < self.num_lines else self.fetch_order.size
-        addresses = self.fetch_order.read(start, end)
-        return addresses[addresses != -1]
+        return self.fetch_order.read(start, end)
+
+    #
+    def _columns_in_line(self, line_id):
+        """
+        Method to get the column of each address in a line. In a custom layout, a place without data
+        (-1) takes a column as well.
+        """
+        if self.has_layout_lines:
+            addresses = self._read_lines(line_id, line_id + 1)
+        else:
+            addresses = self._addresses_in_lines(line_id, line_id + 1)
+        columns = {}
+        for column, addr in enumerate(addresses.tolist()):
+            if addr != -1:
+                columns.setdefault(addr, column)
+        return columns
 
     #
     def load_active_buffer(self):
@@ -286,15 +317,16 @@ class read_buffer:
             return
 
         # Layout modeling needs the place of each address: the first active line that has it, and
-        # its position in this line
+        # its column in this line. A line of a custom layout stays the same if it is fetched again
         lines = {}
         for first, last in line_ranges:
             for line_id in range(first, last):
                 if line_id in self.hashed_buffer:
                     lines[line_id] = self.hashed_buffer[line_id]
                 else:
-                    this_set = set(self._addresses_in_lines(line_id, line_id + 1).tolist())
-                    lines[line_id] = {addr: (line_id, idx) for idx, addr in enumerate(this_set)}
+                    line = self.fetch_order.layout_lines[line_id] if self.has_layout_lines else line_id
+                    lines[line_id] = {addr: (line, column) for addr, column
+                                      in self._columns_in_line(line_id).items()}
         self.hashed_buffer = lines
         self.active_places = {}
         for line_id in reversed(lines):
@@ -438,8 +470,9 @@ class read_buffer:
             (self._addresses_in_lines(first_line, min(end_line, self.num_lines)),
              self._addresses_in_lines(0, end_line - self.num_lines)))
 
-        # Each word keeps its column on the interface: a line can start in the middle of a row
-        first_col = first_line * self._line_numbers()[0] % bw
+        # Each word keeps its column on the interface: a line can start in the middle of a row. The
+        # lines of a custom layout can have any number of words, so they start in a new row
+        first_col = 0 if self.has_layout_lines else first_line * self._line_numbers()[0] % bw
         num_rows = max(1, math.ceil((first_col + addresses.size) / bw))
         requests = np.full(num_rows * bw, -1, dtype=np.int64)
         requests[first_col:first_col + addresses.size] = addresses

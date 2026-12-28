@@ -30,22 +30,37 @@ The `[layout]` section configures the on-chip banks separately for the ifmap and
 
 ## Layout Specification
 
-Layout is specified using three configuration parameters for each tensor:
+In `USER` mode, a custom layout specifies three parameters for each tensor.
 
-1. **Intraline Factor**: Specifies how much data each line across all banks holds
+1. **Intraline Factor** gives the size of a tile in each dimension. One SRAM line holds one tile across all banks.
    ```
    ifmap_intraline_factor = [2, 2, 16]  # For dimensions X, Y, C
    ```
 
-2. **Intraline Order**: Specifies the order of dimensions within a line
+2. **Intraline Order** sets the order of words within a tile. Each word's column in the line determines its bank.
    ```
    ifmap_intraline_order = [0, 1, 2]  # Order: x->y->c
    ```
 
-3. **Interline Order**: Specifies the order of dimensions across lines
+3. **Interline Order** sets the order of tiles and determines which line holds each tile.
    ```
    ifmap_interline_order = [1, 2, 0]  # Order: c->x->y
    ```
+
+Each order gives the loop position of each dimension. The smallest value marks the outermost loop. For IFMAP height, width and channel, `1,2,0` means channel first, then height, then width. The layout file uses `4,5,3` for the same order across lines.
+
+Each tile starts on a new line. If a tile is smaller than a line or extends past the edge of the tensor, unused positions stay empty. With sparsity, SCALE-Sim skips pruned weights when reading from DRAM and leaves their positions empty. It still reads all the words in each IFMAP line.
+
+For example, a 4×4×8 IFMAP with factors `2,2,4`, intraline order `1,2,0` and interline order `4,5,3` occupies eight lines of 16 words each. The table shows four of them.
+
+| Line | Rows | Columns | Channels |
+|---|---|---|---|
+| 0 | 0–1 | 0–1 | 0–3 |
+| 1 | 0–1 | 2–3 | 0–3 |
+| 2 | 2–3 | 0–1 | 0–3 |
+| 4 | 0–1 | 0–1 | 4–7 |
+
+Line 0 starts with the words of channel 0 at (row, column) positions (0, 0), (0, 1), (1, 0) and (1, 1). The same four positions follow for channels 1, 2 and 3 in turn.
 
 ### Layout file
 
@@ -65,7 +80,7 @@ Here is the first layer of `layouts/conv_nets/alexnet.csv` with the optional tra
 Conv1,4,224,1,1,1,96,1,2,0,4,5,3,3,0,1,2,7,4,5,6,
 ```
 
-A row may end with or without a comma. In 3.0.0, a missing trailing comma caused SCALE-Sim to drop the last value. A custom layout run stops with an error if there are fewer rows than layers in the topology or if any row does not have exactly 20 values.
+A row may end with or without a comma. In 3.0.0, a missing trailing comma caused SCALE-Sim to drop the last value. A custom layout run stops with an error if there are fewer rows than layers in the topology, if any row does not have exactly 20 values or if an order for an enabled operand does not assign each loop position exactly once.
 
 - The product of the IFMAP intraline factors (Height x Width x Channel) must not exceed `IfmapSRAMBankBandwidth`.
 - The product of the filter intraline factors (Num Filter x Channel x Filter Height x Filter Width) must equal `FilterSRAMBankBandwidth`.

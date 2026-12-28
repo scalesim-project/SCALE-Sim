@@ -154,26 +154,21 @@ def test_prefetch_order_of_folds_that_are_used_again(active_words, prefetch_word
 @pytest.mark.parametrize("active_lines, prefetch_lines", [(1, 1), (3, 3), (5, 2), (7, 7), (8, 8)])
 def test_lines_of_a_custom_layout_are_fetched_when_they_are_needed(active_lines, prefetch_lines):
     """If the operand does not fit in the buffer, its lines are fetched in the order in which the
-    array needs them. The last line of this layout is not full."""
-    layout = np.random.default_rng(1).permutation(30) + 500
-    layout = np.insert(layout, [4, 9, 9], -1)               # null requests take no space
-    line_of = {word: i // 4 for i, word in enumerate(layout[layout != -1].tolist())}
-    demand = np.random.default_rng(2).integers(499, 530, (60, 3))
+    array needs them. A tile of this layout has 4 words or less, and a line has room for 6."""
+    layout = np.insert(np.random.default_rng(1).permutation(29) + 500, [4, 5, 29], -1).reshape(-1, 4)
+    line_of = {word: line for line, words in enumerate(layout.tolist()) for word in words}
+    demand = np.random.default_rng(2).integers(499, 529, (60, 3))
     demand[demand == 499] = -1
 
-    order = layout_order(layout, 4, demand_stream.from_matrices(np.zeros((60, 1)), demand, demand),
-                         operand=1).for_buffer(4 * active_lines, 4 * prefetch_lines)
-    fetched = order.read(0, order.size)
+    order = layout_order(layout, 6, demand_stream.from_matrices(np.zeros((60, 1)), demand, demand),
+                         operand=1).for_buffer(6 * active_lines, 6 * prefetch_lines)
+    lines = order.read(0, order.size).reshape(-1, 4)
     if active_lines == 8:           # all the 8 lines fit: the order of the layout
-        assert fetched.tolist() == layout.tolist()
+        assert lines.tolist() == layout.tolist()
         return
-    lines = fetched.reshape(-1, 4)
     expected = fetches_of_a_small_buffer([line_of[word] for word in demand[demand != -1].tolist()],
                                          active_lines, prefetch_lines)
-    assert [line_of[line[0]] for line in lines.tolist()] == expected
-    for line in lines:              # whole lines, in the order of the layout
-        words = layout[layout != -1][4 * line_of[line[0]]:][:4]
-        assert line.tolist() == words.tolist() + [-1] * (4 - words.size)
+    assert lines.tolist() == layout[expected].tolist()      # whole lines
 
 
 def test_address_matrix_slices_and_transposes_like_an_array():

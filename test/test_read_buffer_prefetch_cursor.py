@@ -151,7 +151,7 @@ class PrefetchCursorTests(unittest.TestCase):
 
         buf.set_params(
             backing_buf_obj=port,
-            total_size_bytes=10,
+            total_size_bytes=12,      # each half holds one line
             word_size=1,
             active_buf_frac=0.5,
             backing_buf_bw=4,

@@ -476,17 +476,27 @@ class operand_matrix(object):
             Under which, the address should be calculated as
 
             ifmap_px_addr = internal_address + offset
+
+            It returns the lines of the on-chip memory, one in each row of the matrix. A line has
+            the words of one tile of x_t * y_t * c_t. Places without data have the address -1.
         """
         #                          X, Y, C
         #ifmap_intraline_factor = [2, 2, 16] # A given fixed dimension order
-        #ifmap_intraline_order  = [0, 1, 2] # A given fixed dimension order
-        #ifmap_interline_order  = [1+3, 2+3, 0+3] # A given fixed dimension order
+        # The orders have the place of X, Y and C in the nested loops, from the outermost loop to
+        # the innermost one:
+        #ifmap_intraline_order  = [0, 1, 2] # "X->Y->C"
+        #ifmap_interline_order  = [1+3, 2+3, 0+3] # "C->X->Y"
         ifmap_intraline_factor = self.layoututil.get_layer_ifmap_intraline_factor(self.layer_id)
         ifmap_intraline_order = self.layoututil.get_layer_ifmap_intraline_order(self.layer_id)
         ifmap_interline_order = self.layoututil.get_layer_ifmap_interline_order(self.layer_id)
         
         # Sanity Checking
-        assert np.prod(ifmap_intraline_factor) <= int(self.config.get_ifmap_sram_bandwidth())
+        num_words, line_size = np.prod(ifmap_intraline_factor), int(self.config.get_ifmap_sram_bandwidth())
+        if min(ifmap_intraline_factor) < 1:
+            raise ValueError(f"layer {self.layer_id}: the IFMAP intraline factors {ifmap_intraline_factor} must be 1 or more")
+        if num_words > line_size:
+            raise ValueError(f"layer {self.layer_id}: the product of the IFMAP intraline factors is {num_words},"
+                             f" but a line has only {line_size} words (IfmapSRAMBankBandwidth)")
 
         ifmap_overall_data = np.arange(self.ifmap_rows * self.ifmap_cols * self.num_input_channels) + self.ifmap_offset
         
@@ -503,7 +513,7 @@ class operand_matrix(object):
         c_t = ifmap_intraline_factor[2]
 
         ifmap_overall_data_pad = np.pad(ifmap_overall_data, [(0, padding_x), (0, padding_y), (0, padding_c)], 'constant', constant_values=-1)
-        # Note that: padded -1 will be removed in read_buffer/prepare_hashed_buffer, so won't waste on-chip memory.
+        # Note that: padded -1 is a place in the line without data. It is not read from the DRAM.
         
         # Factorize each dimension of ifmap to be interline (row) and intraline (col).
         assert ifmap_overall_data_pad.shape[0] % ifmap_intraline_factor[0] == 0, (f"dimension X must be full divisible by"
@@ -535,11 +545,27 @@ class operand_matrix(object):
         ifmap_overall_data_pad = np.transpose(ifmap_overall_data_pad, (0,2,4,1,3,5))
 
         # Transpose data layout to force a specific order.
-        ifmap_overall_data_pad = np.transpose(ifmap_overall_data_pad, 
-           (ifmap_interline_order[0], ifmap_interline_order[1], ifmap_interline_order[2], 
-            ifmap_intraline_order[0], ifmap_intraline_order[1], ifmap_intraline_order[2]))
+        ifmap_overall_data_pad = np.transpose(ifmap_overall_data_pad,
+            self._get_layout_axes(ifmap_intraline_order, ifmap_interline_order))
 
-        return ifmap_overall_data_pad.reshape(1,-1)
+        return ifmap_overall_data_pad.reshape(-1, x_t * y_t * c_t)
+
+    #
+    @staticmethod
+    def _get_layout_axes(intraline_order, interline_order):
+        """
+        Method to get the axes of a layout from the outermost loop to the innermost one. The axes
+        0 to n - 1 are the tiles in each of the n dimensions, and the axes n to 2n - 1 the words in
+        a tile. The orders have the place of each dimension in the loops: 0 to n - 1 in a line, and
+        n to 2n - 1 for the lines.
+        """
+        num_dims = len(intraline_order)
+        if sorted(intraline_order) != list(range(num_dims)) or \
+           sorted(interline_order) != list(range(num_dims, 2 * num_dims)):
+            raise ValueError(f"The intraline order {intraline_order} of a layout must have each of "
+                             f"the values 0 to {num_dims - 1}, and the interline order "
+                             f"{interline_order} each of {num_dims} to {2 * num_dims - 1}")
+        return [*np.argsort(interline_order), *(np.argsort(intraline_order) + num_dims)]
         
     # function to get a part or the full filter operand
     def get_filter_matrix_part(self, start_row=0, num_rows=-1, start_col=0,
@@ -597,32 +623,48 @@ class operand_matrix(object):
         """
             Default filter layout:
             for k in K:
-              for c in C:
-                for r in R:
-                  for s in S:
-            "K->C->R->S"
+              for r in R:
+                for s in S:
+                  for c in C:
+            "K->R->S->C"
             Under which, the address should be calculated as
 
             internal_address = j * filter_row * filter_col * channel + i
             j:  the kernel index 
+
+            It returns the lines of the on-chip memory, one in each row of the matrix. A line has
+            the words of one tile of k_t * c_t * r_t * s_t. Places without data have the address -1.
         """
         #                            K, C, R, S
         # filter_intraline_factor = [4,16, 1, 1] # A given fixed dimension order
-        # filter_intraline_order  = [3, 2, 1, 0] # A given fixed dimension order
-        # filter_interline_order  = [0+4, 1+4, 2+4, 3+4] # A given fixed dimension order
+        # The orders have the place of K, C, R and S in the nested loops, from the outermost loop to
+        # the innermost one:
+        # filter_intraline_order  = [3, 2, 1, 0] # "S->R->C->K"
+        # filter_interline_order  = [0+4, 1+4, 2+4, 3+4] # "K->C->R->S"
         filter_intraline_factor = self.layoututil.get_layer_filter_intraline_factor(self.layer_id)
         filter_intraline_order  = self.layoututil.get_layer_filter_intraline_order(self.layer_id)
         filter_interline_order  = self.layoututil.get_layer_filter_interline_order(self.layer_id)
 
         # Sanity Checking
-        assert np.prod(filter_intraline_factor) == int(self.config.get_filter_sram_bandwidth())
+        num_words, line_size = np.prod(filter_intraline_factor), int(self.config.get_filter_sram_bandwidth())
+        if min(filter_intraline_factor) < 1:
+            raise ValueError(f"layer {self.layer_id}: the filter intraline factors {filter_intraline_factor} must be 1 or more")
+        if num_words != line_size:
+            raise ValueError(f"layer {self.layer_id}: the product of the filter intraline factors is {num_words},"
+                             f" but a line has {line_size} words (FilterSRAMBankBandwidth)")
 
         # The filters of all groups, and the channels of one filter
         num_filters, num_channels = self.num_filters * self.num_groups, self.channels_per_group
         filter_overall_data = np.arange(self.filter_rows * self.filter_cols * num_channels * num_filters) + self.filter_offset
+        if self.config.sparsity_support:
+            # The weights that sparsity removes are not stored. Their places in the lines stay empty
+            is_stored = np.tile(self.sparse_filter_array.T.ravel(), self.num_groups)
+            filter_overall_data[is_stored == 0] = -1
         
-        # Reshape each dimension of filter to be a different index.
-        filter_overall_data = filter_overall_data.reshape(num_filters, num_channels, self.filter_rows, self.filter_cols)
+        # Reshape each dimension of filter to be a different index. In the addresses, the channel is
+        # the innermost dimension (the filter has the order of the window in calc_ifmap_elem_addr()).
+        filter_overall_data = filter_overall_data.reshape(num_filters, self.filter_rows, self.filter_cols, num_channels)
+        filter_overall_data = np.transpose(filter_overall_data, (0, 3, 1, 2))
         num_k_t = math.ceil(num_filters / filter_intraline_factor[0])
         padding_k = num_k_t * filter_intraline_factor[0] - num_filters
         num_c_t = math.ceil(num_channels / filter_intraline_factor[1])
@@ -637,7 +679,7 @@ class operand_matrix(object):
         s_t = filter_intraline_factor[3]
 
         filter_overall_data_pad = np.pad(filter_overall_data, [(0, padding_k), (0, padding_c), (0, padding_r), (0, padding_s)], 'constant', constant_values=-1)
-        # Note that: padded -1 will be removed in read_buffer/prepare_hashed_buffer, so won't waste on-chip memory.
+        # Note that: padded -1 is a place in the line without data. It is not read from the DRAM.
         
         # Factorize each dimension of filter to be interline (row) and intraline (col).
         assert filter_overall_data_pad.shape[0] % filter_intraline_factor[0] == 0, (f"dimension K must be full divisible by"
@@ -675,12 +717,11 @@ class operand_matrix(object):
         filter_overall_data_pad = np.transpose(filter_overall_data_pad, (0,2,4,6,1,3,5,7))
 
         # Transpose data layout to force a specific order.
-        filter_overall_data_pad = np.transpose(filter_overall_data_pad, 
-           (filter_interline_order[0], filter_interline_order[1], filter_interline_order[2], filter_interline_order[3], 
-            filter_intraline_order[0], filter_intraline_order[1], filter_intraline_order[2], filter_intraline_order[3]))
+        filter_overall_data_pad = np.transpose(filter_overall_data_pad,
+            self._get_layout_axes(filter_intraline_order, filter_interline_order))
 
         print(f"finalized filter.shape = {filter_overall_data_pad.shape}")
-        return filter_overall_data_pad.reshape(1,-1)
+        return filter_overall_data_pad.reshape(-1, k_t * c_t * r_t * s_t)
     
     # function to get a part or the full ofmap operand
     def get_ofmap_matrix_part(self, start_row=0, num_rows=-1, start_col=0,
