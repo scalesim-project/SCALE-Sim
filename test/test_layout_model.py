@@ -35,7 +35,8 @@ SETUP = (("layout", "IfmapSRAMBankNum", str(IFMAP_LINE // WORDS_PER_BANK)),
          ("architecture_presets", "OfmapSramSzkB", "2000"))
 LAYER_SPARSITY = (("sparsity", "SparsitySupport", "true"), ("sparsity", "OptimizedMapping", "false"))
 ROW_SPARSITY = (("sparsity", "SparsitySupport", "true"), ("sparsity", "OptimizedMapping", "true"))
-LINE_OF_12 = (("layout", "IfmapSRAMBankNum", "3"), ("layout", "IfmapSRAMBankBandwidth", "12"))
+IFMAP_LINE_OF_12 = (("layout", "IfmapSRAMBankNum", "3"), ("layout", "IfmapSRAMBankBandwidth", "12"))
+FILTER_LINE_OF_12 = (("layout", "FilterSRAMBankNum", "3"), ("layout", "FilterSRAMBankBandwidth", "12"))
 
 
 def place_of(index, size, tile, intraline_order, interline_order):
@@ -127,8 +128,10 @@ def run_layer(folder, layer, layout, overrides=()):
     ("ws", ("uneven", 11, 9, 3, 2, 5, 7, 1),
      (2, 3, 1, 2, 2, 2, 2, 0, 1, 5, 3, 4, 1, 3, 0, 2, 5, 7, 4, 6), ()),
     # Half of the SRAM with 1 kB has room for 42 lines of 12 words, and 8 words stay empty
-    ("ws", ("line-of-12", 12, 12, 3, 3, 12, 8, 1),
-     (1, 3, 1, 1, 4, 2, 0, 1, 2, 4, 5, 3, 3, 2, 1, 0, 4, 5, 6, 7), LINE_OF_12),
+    ("ws", ("ifmap-line", 12, 12, 3, 3, 12, 8, 1),
+     (1, 3, 1, 1, 4, 2, 0, 1, 2, 4, 5, 3, 3, 2, 1, 0, 4, 5, 6, 7), IFMAP_LINE_OF_12),
+    ("is", ("filter-line", 9, 9, 3, 3, 12, 12, 1),
+     (2, 2, 3, 1, 2, 2, 0, 1, 2, 4, 5, 3, 3, 2, 1, 0, 4, 5, 6, 7), FILTER_LINE_OF_12),
     ("ws", ("gemm", 30, 48, 1, 48, 1, 20, 1),
      (2, 8, 1, 8, 1, 1, 1, 2, 0, 4, 5, 3, 3, 0, 1, 2, 7, 4, 5, 6), ()),
     ("ws", ("sparse", 9, 9, 3, 3, 8, 8, 1, "1:2"),
@@ -139,8 +142,8 @@ def run_layer(folder, layer, layout, overrides=()):
      (4, 4, 1, 1, 1, 8, 2, 0, 1, 4, 5, 3, 0, 1, 2, 3, 7, 4, 5, 6), ()),
     ("ws", ("DP_sparse", 9, 9, 3, 3, 9, 4, 1, "1:2"),
      (4, 4, 2, 4, 1, 1, 2, 0, 1, 4, 5, 3, 0, 1, 2, 3, 7, 4, 5, 6), LAYER_SPARSITY),
-], ids=["os", "ws", "is", "uneven", "line-of-12", "gemm", "layer-sparsity", "row-sparsity",
-        "depthwise", "sparse-depthwise"])
+], ids=["os", "ws", "is", "uneven", "ifmap-line-of-12", "filter-line-of-12", "gemm",
+        "layer-sparsity", "row-sparsity", "depthwise", "sparse-depthwise"])
 def test_stall_cycles_match_the_paper(tmp_path, dataflow, layer, layout, extra, sram_kb, ports):
     """With 64 kB, all the lines fit in the SRAMs, so the only stalls are the ones of the bank conflicts. With
     1 kB, the array also waits for refills. The second port keeps the conflicts from hiding that."""
@@ -174,11 +177,12 @@ def test_stall_cycles_match_the_paper(tmp_path, dataflow, layer, layout, extra, 
         used = set(harness.load_trace(folder / "FILTER_SRAM_TRACE.csv")[:, 1:].astype(int).ravel())
         assert used - {-1} < set(stored_filter)
         stored_filter = used - {-1}
-    ifmap_line = 12 if extra == LINE_OF_12 else IFMAP_LINE
+    ifmap_line = 12 if extra == IFMAP_LINE_OF_12 else IFMAP_LINE
+    filter_line = 12 if extra == FILTER_LINE_OF_12 else FILTER_LINE
     ifmap = LayoutBuffer(folder / "IFMAP_SRAM_TRACE.csv", place_in_ifmap,
                          range(height * width * channels), sram_kb * 512 // ifmap_line, ports)
     filter_ = LayoutBuffer(folder / "FILTER_SRAM_TRACE.csv", place_in_filter,
-                           stored_filter, sram_kb * 512 // FILTER_LINE, ports)
+                           stored_filter, sram_kb * 512 // filter_line, ports)
     stalls = 0
     for cycle in range(len(ifmap.reads)):
         stalls += max(buffer.extra_cycles(cycle, cycle + stalls) for buffer in (ifmap, filter_))
@@ -190,6 +194,7 @@ def test_stall_cycles_match_the_paper(tmp_path, dataflow, layer, layout, extra, 
         assert reads["DRAM Filter Reads"] == len(stored_filter)
     else:
         assert ifmap.active_start > 0, "The test needs an IFMAP that does not fit"
+        assert filter_.active_start > 0 or filter_line == FILTER_LINE, "The test needs a filter that does not fit"
     assert result.records("COMPUTE_REPORT.csv")[0]["Stall Cycles"] == stalls
 
 
@@ -209,6 +214,21 @@ def test_wrong_layouts_stop_with_an_error(tmp_path, position, value, message):
     layout[position] = value
     with pytest.raises(Exception, match=message):
         run_layer(tmp_path, ("layer", 5, 5, 3, 3, 4, 4, 1), layout)
+
+
+@pytest.mark.parametrize("line, words", [(16, 512), (12, 504)])
+def test_half_of_the_sram_is_filled_with_whole_lines(tmp_path, line, words):
+    """Half of an SRAM with 1 kB has 512 words: 32 lines of 16 words, or 42 lines of 12 words."""
+    banks, tile = str(line // WORDS_PER_BANK), line // 4
+    result = run_layer(tmp_path, ("layer", 12, 12, 3, 3, 12, 12, 1),
+                       (1, tile, 1, 1, 4, tile, 0, 1, 2, 4, 5, 3, 3, 2, 1, 0, 4, 5, 6, 7), (
+        ("architecture_presets", "IfmapSramSzkB", "1"), ("architecture_presets", "FilterSramSzkB", "1"),
+        ("layout", "IfmapSRAMBankNum", banks), ("layout", "IfmapSRAMBankBandwidth", str(line)),
+        ("layout", "FilterSRAMBankNum", banks), ("layout", "FilterSRAMBankBandwidth", str(line))))
+    for operand in ("IFMAP", "FILTER"):
+        trace = harness.load_trace(result.layer_dirs()[0] / f"{operand}_DRAM_TRACE.csv")
+        first_fill = trace[trace[:, 0] < 0][:, 1:]
+        assert (first_fill != -1).sum() == words, operand
 
 
 def test_sram_without_room_for_a_line_stops_with_an_error(tmp_path):
