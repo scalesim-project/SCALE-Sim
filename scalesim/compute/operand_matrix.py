@@ -650,6 +650,10 @@ class operand_matrix(object):
         # The filters of all groups, and the channels of one filter
         num_filters, num_channels = self.num_filters * self.num_groups, self.channels_per_group
         filter_overall_data = np.arange(self.filter_rows * self.filter_cols * num_channels * num_filters) + self.filter_offset
+        if self.config.sparsity_support:
+            # The weights that sparsity removes are not stored. Their places in the lines stay empty
+            is_stored = np.tile(self.sparse_filter_array.T.ravel(), self.num_groups)
+            filter_overall_data[is_stored == 0] = -1
         
         # Reshape each dimension of filter to be a different index. In the addresses, the channel is
         # the innermost dimension (the filter has the order of the window in calc_ifmap_elem_addr()).

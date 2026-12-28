@@ -33,7 +33,8 @@ SETUP = (("layout", "IfmapSRAMBankNum", str(IFMAP_LINE // WORDS_PER_BANK)),
          ("architecture_presets", "Bandwidth", str(BANDWIDTH)),
          ("architecture_presets", "FilterOffset", str(FILTER_OFFSET)),
          ("architecture_presets", "OfmapSramSzkB", "2000"))
-SPARSITY = (("sparsity", "SparsitySupport", "true"), ("sparsity", "OptimizedMapping", "true"))
+LAYER_SPARSITY = (("sparsity", "SparsitySupport", "true"), ("sparsity", "OptimizedMapping", "false"))
+ROW_SPARSITY = (("sparsity", "SparsitySupport", "true"), ("sparsity", "OptimizedMapping", "true"))
 
 
 def place_of(index, size, tile, intraline_order, interline_order):
@@ -127,10 +128,15 @@ def run_layer(folder, layer, layout, overrides=()):
     ("ws", ("gemm", 30, 48, 1, 48, 1, 20, 1),
      (2, 8, 1, 8, 1, 1, 1, 2, 0, 4, 5, 3, 3, 0, 1, 2, 7, 4, 5, 6), ()),
     ("ws", ("sparse", 9, 9, 3, 3, 8, 8, 1, "1:2"),
-     (2, 2, 1, 1, 4, 2, 1, 2, 0, 4, 5, 3, 3, 2, 1, 0, 4, 5, 6, 7), SPARSITY),
+     (2, 2, 1, 1, 4, 2, 1, 2, 0, 4, 5, 3, 3, 2, 1, 0, 4, 5, 6, 7), LAYER_SPARSITY),
+    ("ws", ("sparse", 9, 9, 3, 3, 8, 8, 1, "1:2"),
+     (2, 2, 1, 1, 4, 2, 1, 2, 0, 4, 5, 3, 3, 2, 1, 0, 4, 5, 6, 7), ROW_SPARSITY),
     ("os", ("DP_conv", 9, 9, 3, 3, 9, 2, 1),
      (4, 4, 1, 1, 1, 8, 2, 0, 1, 4, 5, 3, 0, 1, 2, 3, 7, 4, 5, 6), ()),
-], ids=["os", "ws", "is", "uneven", "gemm", "sparse", "depthwise"])
+    ("ws", ("DP_sparse", 9, 9, 3, 3, 9, 4, 1, "1:2"),
+     (4, 4, 2, 4, 1, 1, 2, 0, 1, 4, 5, 3, 0, 1, 2, 3, 7, 4, 5, 6), LAYER_SPARSITY),
+], ids=["os", "ws", "is", "uneven", "gemm", "layer-sparsity", "row-sparsity", "depthwise",
+        "sparse-depthwise"])
 def test_stall_cycles_match_the_paper(tmp_path, dataflow, layer, layout, extra, sram_kb, ports):
     """With 64 kB, all the lines fit in the SRAMs, so the only stalls are the ones of the bank conflicts. With
     1 kB, the array also waits for refills. The second port keeps the conflicts from hiding that."""
@@ -159,17 +165,24 @@ def test_stall_cycles_match_the_paper(tmp_path, dataflow, layer, layout, extra, 
                         (layout[5], layout[4], layout[2], layout[3]), layout[12:16], layout[16:20])
 
     folder = result.layer_dirs()[0]
+    stored_filter = range(FILTER_OFFSET, FILTER_OFFSET + all_filters * filter_words)
+    if len(layer) > 8:          # sparsity: only the weights that the array uses are stored
+        used = set(harness.load_trace(folder / "FILTER_SRAM_TRACE.csv")[:, 1:].astype(int).ravel())
+        assert used - {-1} < set(stored_filter)
+        stored_filter = used - {-1}
     ifmap = LayoutBuffer(folder / "IFMAP_SRAM_TRACE.csv", place_in_ifmap,
                          range(height * width * channels), sram_kb * 512 // IFMAP_LINE, ports)
     filter_ = LayoutBuffer(folder / "FILTER_SRAM_TRACE.csv", place_in_filter,
-                           range(FILTER_OFFSET, FILTER_OFFSET + all_filters * filter_words),
-                           sram_kb * 512 // FILTER_LINE, ports)
+                           stored_filter, sram_kb * 512 // FILTER_LINE, ports)
     stalls = 0
     for cycle in range(len(ifmap.reads)):
         stalls += max(buffer.extra_cycles(cycle, cycle + stalls) for buffer in (ifmap, filter_))
 
     if sram_kb == 64:
         assert ifmap.num_conflicts > 0 and filter_.num_conflicts > 0, "The test needs conflicts for both"
+        reads = result.records("DETAILED_ACCESS_REPORT.csv")[0]
+        assert reads["DRAM IFMAP Reads"] == height * width * channels
+        assert reads["DRAM Filter Reads"] == len(stored_filter)
     else:
         assert ifmap.active_start > 0, "The test needs an IFMAP that does not fit"
     assert result.records("COMPUTE_REPORT.csv")[0]["Stall Cycles"] == stalls
