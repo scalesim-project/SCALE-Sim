@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [Released]
+
+## [3.2.0] - 2026-12-28
+
 ### Features
 
 - Simulate a PyTorch model in one command with `python3 -m scalesim.scale --pytorch <model>`, or write just the topology file with `python3 -m scalesim.torch_to_topo <model>`. PyTorch is optional (see [requirements-torch.txt](requirements-torch.txt)). @farabimahmud requested this feature in #64. It builds on #131 by @Suyash20012000.
@@ -32,8 +36,6 @@ All notable changes to this project will be documented in this file.
 - In `USER` mode, read buffers now fetch custom layout lines in the order the array uses them. Runs with a custom IFMAP layout now finish when `IfmapOffset` is nonzero.
 - **Rerun your simulations with custom layouts.** In 3.0.0 and 3.1.0, SCALE-Sim placed words in the wrong SRAM lines and columns, so it miscounted bank conflicts and stall cycles. Each tile now has its own line, and the layout file determines each word's column. The buffer now counts only whole lines that fit in each half of the SRAM. It used to count a partial line as a full one. The run stops if half the SRAM cannot hold one line. Custom filter layouts now skip pruned weights when reading from DRAM. Corrected the swapped layouts in `layouts/GEMM_mnk/vit_s_downscale_KM_NK.csv` and `layouts/GEMM_mnk/vit_s_downscale_MK_KN.csv` (#183).
 - With `FilterOffset = 0`, sparse layers now keep the filter weight at address 0. Previously, filter compression could drop the first weight of each channel in a depth-wise layer or cause small layers to stop with an error. This affected both row-wise and layer-wise sparsity in `USER` and `CALC` modes, with or without a custom layout (#184).
-
-## [Released]
 
 ## [3.1.0] - 2026-12-21
 
