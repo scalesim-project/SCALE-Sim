@@ -13,7 +13,7 @@ pip install -e . -r requirements-dev.txt
 pytest -n auto --dist loadgroup
 ```
 
-With PyTorch installed, the 954 tests take about 85 seconds on 4 cores with
+With PyTorch installed, the 979 tests take about 85 seconds on 4 cores with
 `pytest -n auto --dist loadgroup`.
 Plain `pytest` also works (one process). To run part of the suite, use
 `pytest test/test_invariants.py`, or select by name with `-k`, e.g. `pytest -k user_ws_gemm`.
@@ -32,6 +32,7 @@ Plain `pytest` also works (one process). To run part of the suite, use
 | `test_prefetch_order.py` | Checks that operands are fetched in the order the array uses them, small SRAMs do not fetch data more often than it is used, and sufficient bandwidth prevents stalls. |
 | `test_buffer_model.py` | Compares `USER` mode stall cycles with an independent double-buffer model. The difference must be at most 2% of total cycles. |
 | `test_layout_model.py` | Compares custom layout stall cycles with an independent model, with and without refills. Counts must match exactly. Also checks DRAM reads for operands that fit in the active buffer and errors for invalid layouts. |
+| `test_sparsity.py` | Derives the expected filter weights from the sparsity pattern and compares their addresses with the SRAM and DRAM traces. Checks that changing `FilterOffset` leaves access counts and cycles unchanged. |
 | `test_memory_use.py` | Checks window-independent outputs, trace writes during simulation, stable memory as cycle counts grow in the tested cases, and matrix release after each layer. |
 | `test_parallel_layers.py` | Compares reports, traces, printed text and `REPEAT_CYCLE.csv` with 1 and 3 jobs, checks `-j` values and verifies that errors and killed processes stop the run. |
 | `test_depthwise.py` | Compares cycles, utilization, access counts, every SRAM trace row and `USER` mode DRAM reads with a channel simulated alone. Also checks the TPU time model and the three MobileNet files. |

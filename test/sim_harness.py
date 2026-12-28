@@ -466,6 +466,23 @@ def topology_layers(case: SimCase) -> list[Layer]:
     return layers
 
 
+def stored_weights(window: int, filters: int, channels: int = 1, ratio=(1, 1),
+                   block_size: int | None = None, seed: int = 40) -> set[int]:
+    """The weights that sparsity keeps, as their addresses from the start of the filter operand.
+
+    Calculated here from the definition (not through scalesim). A filter has `window` weights.
+    In layer-wise sparsity, it keeps the first N of every M weights, with `ratio` = (N, M). In
+    row-wise sparsity (with `block_size`), each filter has its own random N, up to half of the
+    block. `channels` is for depth-wise layers: the filters of each channel have the same pattern.
+    """
+    kept, block = [ratio[0]] * filters, ratio[1]
+    if block_size:
+        random = np.random.RandomState(seed)
+        kept, block = [random.randint(1, block_size // 2 + 1) for _ in range(filters)], block_size
+    return {(channel * filters + filter_id) * window + weight
+            for channel in range(channels) for filter_id in range(filters)
+            for weight in range(window) if weight % block < kept[filter_id]}
+
 
 def _csv_rows(path) -> tuple[str, list[str]]:
     """Header line and non-empty data lines of a topology or layout CSV."""

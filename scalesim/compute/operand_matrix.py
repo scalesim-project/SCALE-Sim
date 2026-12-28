@@ -339,7 +339,8 @@ class operand_matrix(object):
                     columns.append(column_values)
                 self.sparse_filter_array = np.column_stack(columns)
 
-            self.filter_addr_matrix = np.multiply(self.filter_addr_matrix, self.sparse_filter_array)
+            # Removed weights and padding have the address -1. (0 can be the address of a weight)
+            self.filter_addr_matrix = np.where(self.sparse_filter_array == 1, self.filter_addr_matrix, -1)
 
             if self.config.sparsity_optimized_mapping is False:
                 sparse_filter_matrix = []
@@ -349,11 +350,11 @@ class operand_matrix(object):
 
                     for i in range(0, self.filter_addr_matrix.shape[0], self.sparsity_ratio_M):
                         block = col_data[i : i+self.sparsity_ratio_M]
-                        block_nonzero = block[block != 0]
+                        block_nonzero = block[block != -1]
 
                         if len(block_nonzero) < self.sparsity_ratio_N:
                             padding_num = self.sparsity_ratio_N - len(block_nonzero)
-                            block_nonzero = np.pad(block_nonzero, (0, padding_num), constant_values=0)
+                            block_nonzero = np.pad(block_nonzero, (0, padding_num), constant_values=-1)
                         elif len(block_nonzero) > self.sparsity_ratio_N:
                             assert len(block_nonzero) <= self.sparsity_ratio_N, (
                                 f"Excess non-zero entries ({len(block_nonzero)}) with sparsity ratio "
@@ -366,7 +367,7 @@ class operand_matrix(object):
 
                 sparse_filter_matrix = np.array(sparse_filter_matrix).T
                 
-                while sparse_filter_matrix.shape[0] > 0 and np.all(sparse_filter_matrix[-1] == 0):
+                while sparse_filter_matrix.shape[0] > 0 and np.all(sparse_filter_matrix[-1] == -1):
                     sparse_filter_matrix = sparse_filter_matrix[:-1]
                 self.filter_addr_matrix = sparse_filter_matrix
             else:
@@ -376,22 +377,22 @@ class operand_matrix(object):
                     padding_rows = (2 * self.config.sparsity_block_size) - remainder
                     self.filter_addr_matrix = np.vstack([
                         self.filter_addr_matrix,
-                        np.zeros((padding_rows, self.filter_addr_matrix.shape[1]), dtype=int)
+                        np.full((padding_rows, self.filter_addr_matrix.shape[1]), -1)
                     ])
 
-                sparse_filter_matrix = np.zeros((self.filter_addr_matrix.shape[0] // 2, self.filter_addr_matrix.shape[1]), dtype=int)
+                sparse_filter_matrix = np.full((self.filter_addr_matrix.shape[0] // 2, self.filter_addr_matrix.shape[1]), -1)
 
                 for col in range(self.filter_addr_matrix.shape[1]):
                     compressed_col = []  # To store the compressed column values
                     for start_row in range(0, self.filter_addr_matrix.shape[0], self.config.sparsity_block_size * 2):
                         block1 = self.filter_addr_matrix[start_row : start_row + self.config.sparsity_block_size, col]
-                        padded_block1 = np.zeros(self.config.sparsity_block_size // 2, dtype=int)
-                        non_zero_block1 = block1[block1 != 0]
+                        padded_block1 = np.full(self.config.sparsity_block_size // 2, -1)
+                        non_zero_block1 = block1[block1 != -1]
                         padded_block1[:min(len(non_zero_block1), self.config.sparsity_block_size // 2)] = non_zero_block1[: self.config.sparsity_block_size // 2]
 
                         block2 = self.filter_addr_matrix[start_row + self.config.sparsity_block_size : start_row + self.config.sparsity_block_size * 2, col]
-                        padded_block2 = np.zeros(self.config.sparsity_block_size // 2, dtype=int)
-                        non_zero_block2 = block2[block2 != 0]
+                        padded_block2 = np.full(self.config.sparsity_block_size // 2, -1)
+                        non_zero_block2 = block2[block2 != -1]
                         padded_block2[:min(len(non_zero_block2), self.config.sparsity_block_size // 2)] = non_zero_block2[: self.config.sparsity_block_size // 2]
 
                         combined_block = np.concatenate([padded_block1, padded_block2])
@@ -403,11 +404,6 @@ class operand_matrix(object):
 
                 # Replace the original matrix with the compressed matrix
                 self.filter_addr_matrix = sparse_filter_matrix
-
-                first_element = self.filter_addr_matrix[0][0]
-                self.filter_addr_matrix[:][self.filter_addr_matrix[:] == 0] = -1
-                if self.config.filter_offset == 0 and first_element == 0:
-                    self.filter_addr_matrix[0][0] = 0
 
         return 0
 
