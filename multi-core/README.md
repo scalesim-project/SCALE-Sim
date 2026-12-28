@@ -90,11 +90,11 @@ layer id, input parts, filter parts, unit, dataflow
 
 Each layer uses up to `input parts` × `filter parts` cores. For conv, `DP_conv` and GEMM layers, specify `matmul` and a dataflow. For activation layers, use `vector` and omit the dataflow. Krittika ignores the unit and dataflow columns for activations so older partition files still load.
 
-For `DP_conv`, filter parts divide the channels among cores. With 6 channels and 3 filter parts, each core runs 2 channels in sequence, with all their filters. Input parts divide the output pixels as usual. All partition strategies support `DP_conv`, and `AUTO` selects the fastest split.
+For `DP_conv`, filter parts divide the channels among cores. With 6 channels and 3 filter parts, each core runs 2 channels in sequence, with all their filters. Input parts divide the output pixels as usual. All partition strategies support `DP_conv`, and `AUTO` selects the fastest split assuming no stalls.
 
 For all layer types, Krittika excludes cores with no work from the averages and from `Cores Used`.
 
-The other strategies (`AUTO`, `FILTER`, `IFMAP` and `CONST_DF`) choose the partition automatically.
+The other strategies (`AUTO`, `FILTER`, `IFMAP` and `CONST_DF`) choose the partition automatically. `AUTO` compares partitions and dataflows by their cycle counts without stalls. In `USER` mode, stalls can make another choice faster.
 
 ## *Outputs*
 
