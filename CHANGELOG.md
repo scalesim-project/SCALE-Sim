@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+## [Released]
+
+## [3.2.0] - 2026-12-28
+
 ### Features
 
 - Simulate a PyTorch model in one command with `python3 -m scalesim.scale --pytorch <model>`, or write just the topology file with `python3 -m scalesim.torch_to_topo <model>`. PyTorch is optional (see [requirements-torch.txt](requirements-torch.txt)). @farabimahmud requested this feature in #64. It builds on #131 by @Suyash20012000.
@@ -18,7 +22,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixes
 
-- In `CALC` mode, SCALE-Sim now estimates the OFMAP DRAM bandwidth each layer needs to run without stalls. `Avg OFMAP DRAM BW` reports this estimate. Previously it reported one array row per cycle for every layer (#107, reported by @Oliverwang11). `USER` mode is unchanged.
+- In `CALC` mode, `Avg OFMAP DRAM BW` now estimates the bandwidth each layer needs to run without stalls (#107, reported by @Oliverwang11). Previously, every layer used one array row per cycle. In `ws` and `is`, OFMAP writes including partial sums can fill the active half of the OFMAP SRAM. Transfers started at the estimated bandwidth can then finish long after the array, increasing `DRAM OFMAP Stop Cycle` and `Total Cycles (incl. prefetch)`. `Total Cycles` stays unchanged. `DRAM OFMAP Writes` now excludes padding. This fix leaves `USER` mode unchanged.
 - `load_layer_params_from_list` no longer drops the first value (the IFMAP height) when you pass a layer as a list of values (#40, reported by @AnandS09).
 - Large layers such as the convolution in #69 no longer run out of memory. SCALE-Sim writes traces as each layer runs and frees its matrices and buffers when it finishes (#69, reported by @Angiemaster, and #53, reported by @cawayee). In the [benchmark](README_memory_analysis.md), peak memory and CPU time each fell by a factor of 4.0 (geometric means). Reports and traces are unchanged. The `double_buffered_scratchpad` attributes `ifmap_trace_matrix`, `filter_trace_matrix` and `ofmap_trace_matrix` have been removed. Use `get_ifmap_sram_trace_matrix()`, `get_filter_sram_trace_matrix()` and `get_ofmap_sram_trace_matrix()`, respectively.
 - Corrected the 13 depth-wise layers in each of the three MobileNet files in `topologies/conv_nets/`. All three now use `DP`. Previously, `mobilenet.csv` listed these layers as ordinary convolutions, and `mobilnet_paper.csv` and `mobilnet_4k.csv` listed them with one channel. Restored a missing trailing comma so SCALE-Sim can read `mobilnet_4k.csv`.
@@ -32,8 +36,6 @@ All notable changes to this project will be documented in this file.
 - In `USER` mode, read buffers now fetch custom layout lines in the order the array uses them. Runs with a custom IFMAP layout now finish when `IfmapOffset` is nonzero.
 - **Rerun your simulations with custom layouts.** In 3.0.0 and 3.1.0, SCALE-Sim placed words in the wrong SRAM lines and columns, so it miscounted bank conflicts and stall cycles. Each tile now has its own line, and the layout file determines each word's column. The buffer now counts only whole lines that fit in each half of the SRAM. It used to count a partial line as a full one. The run stops if half the SRAM cannot hold one line. Custom filter layouts now skip pruned weights when reading from DRAM. Corrected the swapped layouts in `layouts/GEMM_mnk/vit_s_downscale_KM_NK.csv` and `layouts/GEMM_mnk/vit_s_downscale_MK_KN.csv` (#183).
 - With `FilterOffset = 0`, sparse layers now keep the filter weight at address 0. Previously, filter compression could drop the first weight of each channel in a depth-wise layer or cause small layers to stop with an error. This affected both row-wise and layer-wise sparsity in `USER` and `CALC` modes, with or without a custom layout (#184).
-
-## [Released]
 
 ## [3.1.0] - 2026-12-21
 
