@@ -13,7 +13,7 @@ pip install -e . -r requirements-dev.txt
 pytest -n auto --dist loadgroup
 ```
 
-With PyTorch installed, the 789 tests take about 90 seconds on 4 cores with
+With PyTorch installed, the 914 tests take about 85 seconds on 4 cores with
 `pytest -n auto --dist loadgroup`.
 Plain `pytest` also works (one process). To run part of the suite, use
 `pytest test/test_invariants.py`, or select by name with `-k`, e.g. `pytest -k user_ws_gemm`.
@@ -30,6 +30,7 @@ Plain `pytest` also works (one process). To run part of the suite, use
 | `test_utilities.py` | The report loader, `get_total_cycles()`, whether every file in `configs/` loads, input type detection and the Python defaults. |
 | `test_ofmap_bandwidth.py` | The OFMAP DRAM bandwidth estimate in `CALC` mode. |
 | `test_prefetch_order.py` | Checks that operands are fetched in the order the array uses them, small SRAMs do not fetch data more often than it is used, and sufficient bandwidth prevents stalls. |
+| `test_buffer_model.py` | Compares `USER` mode stall cycles with an independent double-buffer model. The difference must be at most 2% of total cycles. |
 | `test_memory_use.py` | Checks window-independent outputs, trace writes during simulation, stable memory as cycle counts grow in the tested cases, and matrix release after each layer. |
 | `test_parallel_layers.py` | Compares reports, traces, printed text and `REPEAT_CYCLE.csv` with 1 and 3 jobs, checks `-j` values and verifies that errors and killed processes stop the run. |
 | `test_depthwise.py` | Compares cycles, utilization, access counts, every SRAM trace row and `USER` mode DRAM reads with a channel simulated alone. Also checks the TPU time model and the three MobileNet files. |
@@ -47,6 +48,7 @@ The general rules in `test_invariants.py`:
 - percentages are in (0, 100];
 - CALC mode has no stalls;
 - in USER mode, no operand moves more than `Bandwidth` words per cycle to or from DRAM;
+- in USER mode, each word is read from DRAM before the array uses it, and the reported DRAM reads match the trace;
 - without a custom layout, the `[layout]` SRAM bank settings change nothing;
 - the reports agree with each other, and SRAM traces agree with the access counts;
 - the OFMAP words written to SRAM are the words written to DRAM;
@@ -63,6 +65,7 @@ The simulator runs are listed in `sim_cases.py`:
   partial folds and SRAM refills in a fraction of a second each. They include every
   dataflow (WS, IS, OS) × bandwidth mode (CALC, USER) × workload (conv, GEMM, depth-wise conv), plus
   sparsity, custom ifmap and filter layouts that differ per layer, and a TPU time model.
+  Custom layout cases also include operands larger than their SRAMs.
 - **Golden cases** are the five long-standing CI cases (CALC/WS conv, USER WS/IS/OS GEMM,
   sparsity). Each golden folder holds its inputs (`config.cfg`, `topology.csv`) next to
   the expected outputs (`*_REPORT.csv` and `layer0/*_TRACE.csv`), so you can rerun or

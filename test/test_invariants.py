@@ -425,6 +425,32 @@ def test_same_input_gives_identical_output(case, result, tmp_path):
     check(problems, "The simulator is not deterministic")
 
 
+@pytest.mark.parametrize("case", USER_CASES, ids=_ids(USER_CASES))
+def test_dram_gives_every_word_before_the_array_reads_it(case, result):  # pylint: disable=unused-argument
+    """The first DRAM read of a word comes before its first SRAM read, and the DRAM reads in the
+    report are the ones in the trace."""
+    problems = []
+    for folder, row in zip(result.layer_dirs(), result.records("DETAILED_ACCESS_REPORT.csv")):
+        for operand, name in (("IFMAP", "IFMAP"), ("FILTER", "Filter")):
+            first_cycles, num_reads = [], []
+            for mem in ("SRAM", "DRAM"):
+                trace = harness.load_trace(folder / f"{operand}_{mem}_TRACE.csv")
+                cycles = np.broadcast_to(trace[:, :1], trace[:, 1:].shape)[trace[:, 1:] != -1]
+                words, positions = np.unique(trace[:, 1:][trace[:, 1:] != -1], return_index=True)
+                first_cycles.append(dict(zip(words.tolist(), cycles[positions].tolist())))
+                num_reads.append(cycles.size)
+            sram, dram = first_cycles
+            missing = sum(word not in dram for word in sram)
+            late = sum(dram.get(word, cycle) > cycle for word, cycle in sram.items())
+            if missing or late:
+                problems.append(f"{folder.name}, {operand}: of {len(sram):,} words, {missing:,} are "
+                                f"never read from DRAM, and {late:,} arrive after their first use")
+            if row[f"DRAM {name} Reads"] != num_reads[1]:
+                problems.append(f"{folder.name}, {operand}: {row[f'DRAM {name} Reads']:g} DRAM "
+                                f"reads in the report, {num_reads[1]:,} in the trace")
+    check(problems, "The DRAM reads do not match what the array uses")
+
+
 # ---- 9. DRAM bandwidth and SRAM bank settings are independent ---------------------------
 
 BANK_SETTING_CASES = [c for c in INVARIANT_CASES if c.name in ("ws-USER-conv", "os-USER-gemm")]

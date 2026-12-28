@@ -5,7 +5,7 @@ Double buffer read memory implementation
 import math
 import numpy as np
 
-from scalesim.compute.demand_stream import array_order, group_order, order_windows
+from scalesim.compute.demand_stream import array_order, group_order, line_order, order_windows
 from scalesim.memory.read_port import read_port
 from scalesim.memory.trace_store import trace_store
 
@@ -43,6 +43,7 @@ class read_buffer:
         self.active_places = {}                 # layout modeling: address -> (line, position)
         self.active_addresses = {-1}            # addresses in the active buffer
         self.num_lines = 0
+        self.num_words = 0                      # number of addresses in fetch_order
         self.num_active_buf_lines = 1
         self.num_prefetch_buf_lines = 1
         self.active_buffer_set_limits = []
@@ -51,8 +52,6 @@ class read_buffer:
         # Variables to enable prefetching
         self.fetch_order = array_order(np.ones((1, 1)))
         self.last_prefetch_cycle = -1
-        self.next_line_prefetch_idx = 0
-        self.next_col_prefetch_idx = 0
 
         # Access counts
         self.num_access = 0
@@ -139,8 +138,6 @@ class read_buffer:
         # Variables to enable prefetching
         self.fetch_order = array_order(np.ones((1, 1)))
         self.last_prefetch_cycle = -1
-        self.next_line_prefetch_idx = 0
-        self.next_col_prefetch_idx = 0
 
         # Access counts
         self.num_access = 0
@@ -224,15 +221,21 @@ class read_buffer:
 
         line_starts = [np.zeros(1, dtype=np.int64)]
         num_seen = 0
-        for start, addresses in order_windows(self.fetch_order):
+        # (the lines of a custom layout are known already, if the buffer has to change them)
+        lines_known = isinstance(self.fetch_order, line_order)
+        for start, addresses in () if lines_known else order_windows(self.fetch_order):
             positions = np.flatnonzero(addresses != -1) + start
             # A line ends with every elems_per_set-th address
             first_end = elems_per_set - 1 - num_seen % elems_per_set
             # (the sum is a new array, so 'positions' is not kept)
             line_starts.append(positions[first_end::elems_per_set] + 1)
             num_seen += positions.size
-        # The addresses after the last full line are a line as well, even if there are none
+        # The addresses after the last full line are a line as well
         self.line_starts = np.concatenate(line_starts)
+        if num_seen > 0 and num_seen % elems_per_set == 0:
+            self.line_starts = self.line_starts[:-1]    # There are none
+        if lines_known:
+            self.line_starts = self.fetch_order.line_starts
         num_lines = self.line_starts.size
 
         if num_lines > max_num_active_buf_lines:
@@ -248,19 +251,21 @@ class read_buffer:
             self.num_prefetch_buf_lines = remaining_lines
 
         self.num_lines = num_lines
+        self.num_words = num_seen
         self.hashed_buffer_valid = True
 
     #
     def _addresses_in_lines(self, start_id, end_id):
         """
-        Method to get the addresses in lines start_id to end_id - 1 of the fetch order.
+        Method to get the addresses in lines start_id to end_id - 1 of the fetch order, without
+        the null requests (-1).
         """
         if start_id >= end_id:
-            return []
+            return np.zeros(0, dtype=np.int64)
         start = int(self.line_starts[start_id])
         end = int(self.line_starts[end_id]) if end_id < self.num_lines else self.fetch_order.size
         addresses = self.fetch_order.read(start, end)
-        return addresses[addresses != -1].tolist()
+        return addresses[addresses != -1]
 
     #
     def load_active_buffer(self):
@@ -277,7 +282,7 @@ class read_buffer:
             # A null request (-1) always counts as served
             self.active_addresses = {-1}
             for first, last in line_ranges:
-                self.active_addresses.update(self._addresses_in_lines(first, last))
+                self.active_addresses.update(self._addresses_in_lines(first, last).tolist())
             return
 
         # Layout modeling needs the place of each address: the first active line that has it, and
@@ -288,7 +293,7 @@ class read_buffer:
                 if line_id in self.hashed_buffer:
                     lines[line_id] = self.hashed_buffer[line_id]
                 else:
-                    this_set = set(self._addresses_in_lines(line_id, line_id + 1))
+                    this_set = set(self._addresses_in_lines(line_id, line_id + 1).tolist())
                     lines[line_id] = {addr: (line_id, idx) for idx, addr in enumerate(this_set)}
         self.hashed_buffer = lines
         self.active_places = {}
@@ -421,35 +426,28 @@ class read_buffer:
         return offset + math.ceil(max_line_request_among_all_banks/self.num_port) - 1
 
     #
-    def _take_prefetch_requests(self, requested_words):
-        """Return the next request window and advance its cursor."""
+    def _requests_for_lines(self, first_line, num_lines):
+        """
+        Method to get the DRAM requests for these lines of the fetch order, with the words of one
+        cycle of the DRAM interface in each row. After the last line, it goes on with line 0.
+        """
         bw = self.req_gen_bandwidth
-        matrix_size = int(math.ceil(self.fetch_order.size / bw)) * bw
+        first_line %= self.num_lines
+        end_line = first_line + num_lines
+        addresses = np.concatenate(
+            (self._addresses_in_lines(first_line, min(end_line, self.num_lines)),
+             self._addresses_in_lines(0, end_line - self.num_lines)))
 
-        count = min(requested_words, matrix_size)
-        if count <= 0:
-            raise ValueError("Prefetch size must be positive")
-
-        col = self.next_col_prefetch_idx
-        start = self.next_line_prefetch_idx * bw + col
-
-        # Preserve the original column alignment of requests. Past the end, start over.
-        num_rows = math.ceil((col + count) / bw)
+        # Each word keeps its column on the interface: a line can start in the middle of a row
+        first_col = first_line * self._line_numbers()[0] % bw
+        num_rows = max(1, math.ceil((first_col + addresses.size) / bw))
         requests = np.full(num_rows * bw, -1, dtype=np.int64)
-        first_count = min(count, matrix_size - start)
-        requests[col:col + first_count] = self._read_fetch_order(start, start + first_count)
-        requests[col + first_count:col + count] = \
-            self._read_fetch_order(0, count - first_count)
-        requests = requests.reshape((num_rows, bw))
+        requests[first_col:first_col + addresses.size] = addresses
 
-        next_position = (start + count) % matrix_size
+        self.num_access += addresses.size
+        return requests.reshape((num_rows, bw))
 
-        self.next_line_prefetch_idx, self.next_col_prefetch_idx = (
-            divmod(next_position, bw)
-        )
-
-        return requests
-
+    #
     def prefetch_active_buffer(self, start_cycle):
         """
         Method to prefetch the active read buffer before servicing individual memory requests.
@@ -457,17 +455,9 @@ class read_buffer:
         # Depending on size of the active buffer, calculate the number of lines from op mat to fetch
         # Also, calculate the cycles arr for requests
 
-        # Prepare the initial active-buffer requests.
-        self.next_line_prefetch_idx = 0
-        self.next_col_prefetch_idx = 0
-
-        prefetch_requests = self._take_prefetch_requests(
-            self.active_buf_size
-        )
+        # 1. Prepare the requests for the lines that are in the active buffer first
+        prefetch_requests = self._requests_for_lines(0, self.num_active_buf_lines)
         num_lines = prefetch_requests.shape[0]
-        self.num_access += prefetch_requests.size
-
-        # TODO: Tally and check if this agrees with the contents of the hashed buffer
 
         # 2. Preparing the cycles array
         #    The start_cycle variable ensures that all the requests have been made before any
@@ -514,8 +504,8 @@ class read_buffer:
 
         # The lines stay the same: only the addresses in them are different
         self.fetch_order = self.fetch_order.of_group(group)
-        num_requests = math.ceil(min(self.active_buf_size, self.fetch_order.size)
-                                 / self.req_gen_bandwidth)
+        num_requests = math.ceil(min(self.num_active_buf_lines * self._line_numbers()[0],
+                                     self.num_words) / self.req_gen_bandwidth)
         earliest = self.last_prefetch_cycle + 1 + num_requests + self.backing_buffer.get_latency()
         self.prefetch_active_buffer(start_cycle=max(cycle, earliest))
 
@@ -537,6 +527,7 @@ class read_buffer:
         # 1. Rewrite the active buffer
         assert self.active_buf_full_flag, 'Active buffer is empty'
         active_start, active_end = self.active_buffer_set_limits
+        new_lines_start = active_end
 
         active_start = int((active_start + self.num_prefetch_buf_lines) % self.num_lines)
         active_end = int((active_start + self.num_active_buf_lines) % self.num_lines)
@@ -547,12 +538,9 @@ class read_buffer:
         self.prefetch_buffer_set_limits = [prefetch_start, prefetch_end]
         self.load_active_buffer()
 
-        # Fetch the next window from the current cursor.
-        prefetch_requests = self._take_prefetch_requests(
-            self.prefetch_buf_size
-        )
+        # 2. Create the request: exactly the lines that are new in the active buffer
+        prefetch_requests = self._requests_for_lines(new_lines_start, self.num_prefetch_buf_lines)
         num_lines = prefetch_requests.shape[0]
-        self.num_access += prefetch_requests.size
 
         # 3. Create the request cycles
         cycles_arr = np.arange(num_lines, dtype=float).reshape((num_lines, 1))

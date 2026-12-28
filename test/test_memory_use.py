@@ -25,7 +25,7 @@ import pytest
 import sim_harness as harness
 from scalesim.compute import demand_stream as demand_module
 from scalesim.compute.demand_stream import (address_matrix, demand_fold, demand_stream,
-                                            fold_list, prefetch_order)
+                                            fold_list, layout_order, prefetch_order)
 from scalesim.memory import trace_store as trace_module
 from scalesim.memory.double_buffered_scratchpad_mem import double_buffered_scratchpad
 from scalesim.memory.read_buffer_estimate_bw import ReadBufferEstimateBw
@@ -113,17 +113,67 @@ def test_prefetch_order(diagonal, flip, shapes, width, window_elems, monkeypatch
     assert order.matrix().shape == ((1, order.size) if diagonal else (order.size // width, width))
 
 
-@pytest.mark.parametrize("active_words, copies", [(24, [1, 1, 1]), (12, [1, 2, 1]), (8, [3, 3, 1])])
-def test_prefetch_order_of_folds_that_are_used_again(active_words, copies):
-    """A fold that is used three times in a row is fetched once if the buffer holds all of it, and
-    three times if it is larger than the buffer. If the buffer moves on in the middle of the fold,
-    it is fetched twice: the second copy stays in the buffer for the last use."""
-    folds = [np.arange(rows * 2).reshape(rows, 2) + 100 * i for i, rows in enumerate((5, 6, 1))]
-    order = prefetch_order(folds, 2, diagonal=False, repeats=3)
-    expected = np.concatenate([np.tile(fold.ravel(), times) for fold, times in zip(folds, copies)])
-    for_buffer = order.for_buffer(active_words, prefetch_words=active_words)
-    np.testing.assert_array_equal(for_buffer.read(0, for_buffer.size), expected)
-    assert order.size == 24     # the list itself does not change
+def fetches_of_a_small_buffer(uses, active_words, prefetch_words):
+    """The words that a buffer has to fetch, one word at a time, to serve these uses in order."""
+    fetched, places, active_start = [], {}, 0
+    for word in uses:
+        if places.get(word, -1) < active_start:
+            if len(fetched) == active_start + active_words:
+                active_start += prefetch_words
+            places[word] = len(fetched)
+            fetched.append(word)
+    return fetched
+
+
+@pytest.mark.parametrize("active_words, prefetch_words", [(100, 100), (24, 24), (13, 13), (12, 12),
+                                                          (8, 8), (12, 7), (9, 4)])
+@pytest.mark.parametrize("diagonal, flip", [(False, False), (False, True), (True, False)])
+@pytest.mark.parametrize("repeats", [1, 2, 5])
+def test_prefetch_order_of_folds_that_are_used_again(active_words, prefetch_words, diagonal, flip,
+                                                     repeats):
+    """If a fold is used several times in a row, only the words that are not in the buffer any more
+    are fetched again."""
+    blocks = [np.arange(rows * cols).reshape(rows, cols) + 100 * i
+              for i, (rows, cols) in enumerate(((5, 3), (4, 2), (1, 1), (6, 3), (3, 3)))]
+    uses = []
+    for block in blocks:
+        fold = prefetch_order([block], 3, diagonal, flip)
+        fold = fold.read(0, fold.size)
+        uses.extend(fold[fold != -1].tolist() * repeats)
+
+    order = prefetch_order(blocks, 3, diagonal, flip, repeats)
+    size = order.size
+    for_buffer = order.for_buffer(active_words, prefetch_words)
+    fetched = for_buffer.read(0, for_buffer.size)
+    if repeats > 1:
+        uses = fetches_of_a_small_buffer(uses, active_words, prefetch_words)
+    assert fetched[fetched != -1].tolist() == uses
+    assert order.size == size       # the list itself does not change
+
+
+@pytest.mark.parametrize("active_lines, prefetch_lines", [(1, 1), (3, 3), (5, 2), (7, 7), (8, 8)])
+def test_lines_of_a_custom_layout_are_fetched_when_they_are_needed(active_lines, prefetch_lines):
+    """If the operand does not fit in the buffer, its lines are fetched in the order in which the
+    array needs them. The last line of this layout is not full."""
+    layout = np.random.default_rng(1).permutation(30) + 500
+    layout = np.insert(layout, [4, 9, 9], -1)               # null requests take no space
+    line_of = {word: i // 4 for i, word in enumerate(layout[layout != -1].tolist())}
+    demand = np.random.default_rng(2).integers(499, 530, (60, 3))
+    demand[demand == 499] = -1
+
+    order = layout_order(layout, 4, demand_stream.from_matrices(np.zeros((60, 1)), demand, demand),
+                         operand=1).for_buffer(4 * active_lines, 4 * prefetch_lines)
+    fetched = order.read(0, order.size)
+    if active_lines == 8:           # all the 8 lines fit: the order of the layout
+        assert fetched.tolist() == layout.tolist()
+        return
+    lines = fetched.reshape(-1, 4)
+    expected = fetches_of_a_small_buffer([line_of[word] for word in demand[demand != -1].tolist()],
+                                         active_lines, prefetch_lines)
+    assert [line_of[line[0]] for line in lines.tolist()] == expected
+    for line in lines:              # whole lines, in the order of the layout
+        words = layout[layout != -1][4 * line_of[line[0]]:][:4]
+        assert line.tolist() == words.tolist() + [-1] * (4 - words.size)
 
 
 def test_address_matrix_slices_and_transposes_like_an_array():

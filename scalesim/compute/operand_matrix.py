@@ -488,7 +488,7 @@ class operand_matrix(object):
         # Sanity Checking
         assert np.prod(ifmap_intraline_factor) <= int(self.config.get_ifmap_sram_bandwidth())
 
-        ifmap_overall_data = np.arange(self.ifmap_rows * self.ifmap_cols * self.num_input_channels)
+        ifmap_overall_data = np.arange(self.ifmap_rows * self.ifmap_cols * self.num_input_channels) + self.ifmap_offset
         
         # Reshape each dimension of ifmap to be a different index.
         ifmap_overall_data = ifmap_overall_data.reshape(self.ifmap_rows, self.ifmap_cols, self.num_input_channels)

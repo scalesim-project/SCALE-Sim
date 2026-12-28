@@ -45,10 +45,11 @@ CUSTOM_LAYOUTS = (("architecture_presets", "Dataflow", "os"),
                   ("run_presets", "InterfaceBandwidth", "USER"),
                   ("layout", "IfmapCustomLayout", "True"),
                   ("layout", "FilterCustomLayout", "True"),
-                  # With base.cfg's 1 kB SRAMs these cases refill so often that they take
-                  # seconds instead of a fraction of one.
+                  # All the operands fit in these SRAMs. They do not fit in the 1 kB of base.cfg.
                   ("architecture_presets", "IfmapSramSzkB", "16"),
                   ("architecture_presets", "FilterSramSzkB", "16"))
+SMALL_SRAMS = (("architecture_presets", "IfmapSramSzkB", "1"),
+               ("architecture_presets", "FilterSramSzkB", "1"))
 
 FEATURE_CASES = [
     SimCase(name="sparse-ws-USER-conv", config=BASE_CONFIG,
@@ -61,6 +62,16 @@ FEATURE_CASES = [
     SimCase(name="layout-os-USER-depthwise", config=BASE_CONFIG,
             topology="test/data/conv_depthwise.csv", layout="test/data/layout_depthwise.csv",
             overrides=CUSTOM_LAYOUTS),
+    # An IfmapOffset other than 0 moves all the IFMAP addresses of the layout.
+    SimCase(name="layout-ws-USER-conv-small-sram", config=BASE_CONFIG,
+            topology="test/data/conv_layout.csv", layout="test/data/layout_small.csv",
+            overrides=CUSTOM_LAYOUTS + SMALL_SRAMS + (
+                ("architecture_presets", "Dataflow", "ws"),
+                ("architecture_presets", "IfmapOffset", "5000"))),
+    SimCase(name="layout-is-USER-depthwise-small-sram", config=BASE_CONFIG,
+            topology="test/data/conv_depthwise.csv", layout="test/data/layout_depthwise.csv",
+            overrides=CUSTOM_LAYOUTS + SMALL_SRAMS + (
+                ("architecture_presets", "Dataflow", "is"),)),
     # TPU time model: TIME_REPORT in microseconds instead of cycles.
     _variant("ws", "CALC", "conv", name="tpuv6e-ws-CALC-conv",
              extra=(("run_presets", "TimeLinearModel", "TPUv6e"),)),

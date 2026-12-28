@@ -1,2 +1,2 @@
 LayerID, Total Cycles (incl. prefetch), Total Cycles, Stall Cycles, Overall Util %, Mapping Efficiency %, Compute Util %,
-0, 30767, 24214, 14038, 33.83166763029652, 100.0, 80.50314465408806,
+0, 30762, 24206, 14030, 33.842848880442865, 100.0, 80.50314465408806,
