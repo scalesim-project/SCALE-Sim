@@ -173,10 +173,12 @@ def test_stall_cycles_match_the_paper(tmp_path, dataflow, layer, layout, extra, 
 
     folder = result.layer_dirs()[0]
     stored_filter = range(FILTER_OFFSET, FILTER_OFFSET + all_filters * filter_words)
-    if len(layer) > 8:          # sparsity: only the weights that the array uses are stored
+    if len(layer) > 8:          # sparsity: the other weights are not stored, and the array does not use them
+        stored_filter = {FILTER_OFFSET + weight for weight in harness.stored_weights(
+            filter_words, filters, channels if depthwise else 1, ratio=(1, 2),
+            block_size=4 if extra == ROW_SPARSITY else None)}
         used = set(harness.load_trace(folder / "FILTER_SRAM_TRACE.csv")[:, 1:].astype(int).ravel())
-        assert used - {-1} < set(stored_filter)
-        stored_filter = used - {-1}
+        assert used - {-1} == stored_filter
     ifmap_line = 12 if extra == IFMAP_LINE_OF_12 else IFMAP_LINE
     filter_line = 12 if extra == FILTER_LINE_OF_12 else FILTER_LINE
     ifmap = LayoutBuffer(folder / "IFMAP_SRAM_TRACE.csv", place_in_ifmap,
