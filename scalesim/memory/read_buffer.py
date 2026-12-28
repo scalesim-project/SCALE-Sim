@@ -205,7 +205,13 @@ class read_buffer:
         """
         elems_per_set = math.ceil(self.total_size_elems / 100)
         if self.enable_layout_evaluation:
+            # Each half of the SRAM holds whole lines of the layout only
             elems_per_set = self.sram_bandwidth
+            if self.prefetch_buf_size < elems_per_set:
+                raise ValueError(f"Half of an SRAM with a custom layout has {self.prefetch_buf_size} words. "
+                                 f"It must hold a line, which has {elems_per_set} words")
+            return elems_per_set, self.active_buf_size // elems_per_set, \
+                   self.prefetch_buf_size // elems_per_set
 
         return elems_per_set, int(math.ceil(self.active_buf_size / elems_per_set)), \
                int(math.ceil(self.prefetch_buf_size / elems_per_set))

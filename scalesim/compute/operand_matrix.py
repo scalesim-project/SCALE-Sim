@@ -492,8 +492,11 @@ class operand_matrix(object):
         
         # Sanity Checking
         num_words, line_size = np.prod(ifmap_intraline_factor), int(self.config.get_ifmap_sram_bandwidth())
-        assert num_words <= line_size, (f"layer {self.layer_id}: the product of the IFMAP intraline factors is {num_words},"
-             f" but a line has only {line_size} words (IfmapSRAMBankBandwidth)")
+        if min(ifmap_intraline_factor) < 1:
+            raise ValueError(f"layer {self.layer_id}: the IFMAP intraline factors {ifmap_intraline_factor} must be 1 or more")
+        if num_words > line_size:
+            raise ValueError(f"layer {self.layer_id}: the product of the IFMAP intraline factors is {num_words},"
+                             f" but a line has only {line_size} words (IfmapSRAMBankBandwidth)")
 
         ifmap_overall_data = np.arange(self.ifmap_rows * self.ifmap_cols * self.num_input_channels) + self.ifmap_offset
         
@@ -644,8 +647,11 @@ class operand_matrix(object):
 
         # Sanity Checking
         num_words, line_size = np.prod(filter_intraline_factor), int(self.config.get_filter_sram_bandwidth())
-        assert num_words == line_size, (f"layer {self.layer_id}: the product of the filter intraline factors is {num_words},"
-             f" but a line has {line_size} words (FilterSRAMBankBandwidth)")
+        if min(filter_intraline_factor) < 1:
+            raise ValueError(f"layer {self.layer_id}: the filter intraline factors {filter_intraline_factor} must be 1 or more")
+        if num_words != line_size:
+            raise ValueError(f"layer {self.layer_id}: the product of the filter intraline factors is {num_words},"
+                             f" but a line has {line_size} words (FilterSRAMBankBandwidth)")
 
         # The filters of all groups, and the channels of one filter
         num_filters, num_channels = self.num_filters * self.num_groups, self.channels_per_group
